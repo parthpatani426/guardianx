@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">GuardianX Companion</string>
+    <string name="notification_channel_monitoring">Companion link</string>
+    <string name="notification_channel_requests">Live view requests</string>
+</resources>

@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="color-scheme" content="light" />
+    <meta name="theme-color" content="#FBF1EA" />
+    <title>GuardianX — family safety you can see through</title>
+    <meta
+      name="description"
+      content="GuardianX is a self-hostable, permission-based family safety and device management app."
+    />
+    <link rel="icon" href="/static/favicon.svg" type="image/svg+xml" />
+    <!-- Versioned so a changed file is never served from a stale browser cache. -->
+    <link rel="stylesheet" href="/static/styles.css?v=6" />
+  </head>
+  <body>
+    <div class="app" id="app">
+      <div class="boot">
+        <div class="boot__mark">GX</div>
+        <p>Starting GuardianX…</p>
+      </div>
+    </div>
+    <div class="toast" id="toast" role="status" aria-live="polite"></div>
+    <div id="modal-root"></div>
+    <script type="module" src="/static/app.js?v=6"></script>
+  </body>
+</html>

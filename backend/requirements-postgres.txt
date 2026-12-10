@@ -1,0 +1,2 @@
+# Only needed when GUARDIANX_DATABASE_URL points at PostgreSQL.
+psycopg[binary]>=3.2,<4.0

@@ -1,0 +1,18 @@
+# Automatic HTTPS. Set GUARDIANX_DOMAIN in .env, point DNS at the host,
+# and forward only 80/443. Postgres stays on the internal network.
+{$GUARDIANX_DOMAIN:localhost} {
+	encode zstd gzip
+
+	# Defence in depth: the API also sets its own security headers.
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "no-referrer"
+		-Server
+	}
+
+	reverse_proxy app:8000 {
+		# Required for websockets and client IP (rate limiting) to work.
+		header_up X-Real-IP {remote_host}
+	}
+}
