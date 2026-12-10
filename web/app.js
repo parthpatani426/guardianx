@@ -92,6 +92,7 @@ const state = {
   otpEmail: "",
   otpDevCode: "",
   otpMode: "login",
+  reset: null,
   media: null,
   mediaStatus: "",
   mediaStream: null,
@@ -466,7 +467,7 @@ function authModeFromPath() {
 }
 
 function renderAuth(mode = authModeFromPath()) {
-  const demo = state.meta?.demo_login;
+  const resetting = Boolean(state.reset);
   const registrationOpen = state.meta?.registration_open !== false;
   const googleOn = state.meta?.google_login?.enabled === true;
   const isRegister = mode === "register" && registrationOpen;
@@ -489,7 +490,7 @@ function renderAuth(mode = authModeFromPath()) {
       </div>
       <div class="auth__card">
         ${
-          googleOn
+          googleOn && !resetting
             ? `<button class="btn btn--google btn--block" type="button" data-action="google-signin" data-mode="${
                 isRegister ? "register" : "login"
               }">
@@ -513,7 +514,7 @@ function renderAuth(mode = authModeFromPath()) {
             : ""
         }
         <form class="stack" id="auth-form" data-mode="${isRegister ? "register" : "login"}" ${
-          method === "otp" ? "hidden" : ""
+          method === "otp" || resetting ? "hidden" : ""
         } novalidate>
           <div class="field" data-register-only ${isRegister ? "" : "hidden"}>
             <label class="field__label" for="auth-name">Your name</label>
@@ -545,28 +546,26 @@ function renderAuth(mode = authModeFromPath()) {
           <button class="btn btn--primary btn--block" type="submit" id="auth-submit">${
             isRegister ? "Create account" : "Sign in"
           }</button>
+          ${
+            !isRegister && otpOn
+              ? `<button class="btn btn--quiet btn--block" type="button" data-action="forgot-password">Forgot your password?</button>`
+              : ""
+          }
         </form>
-        ${otpOn ? otpBlock(isRegister, method) : ""}
+        ${otpOn && !resetting ? otpBlock(isRegister, method) : ""}
+        ${resetting ? resetBlock() : ""}
         ${
-          demo
-            ? `<button class="btn btn--ghost btn--block" type="button" data-action="use-demo" style="margin-top:10px">Use the demo family</button>`
-            : ""
+          resetting
+            ? ""
+            : `<p class="auth__switch">${
+                isRegister
+                  ? `Already have an account? <button type="button" data-action="auth-mode" data-mode="login">Sign in</button>`
+                  : `New to GuardianX? <button type="button" data-action="auth-mode" data-mode="register" ${
+                      registrationOpen ? "" : "disabled"
+                    }>Create an account</button>`
+              }</p>`
         }
-        <p class="auth__switch">${
-          isRegister
-            ? `Already have an account? <button type="button" data-action="auth-mode" data-mode="login">Sign in</button>`
-            : `New to GuardianX? <button type="button" data-action="auth-mode" data-mode="register" ${
-                registrationOpen ? "" : "disabled"
-              }>Create an account</button>`
-        }</p>
       </div>
-      ${
-        demo
-          ? `<p class="auth__hint">Demo account <strong>${esc(demo.email)}</strong> with the password <strong>${esc(
-              demo.password
-            )}</strong>. It ships with synthetic history for one paired phone — no real person's data.</p>`
-          : ""
-      }
       <p class="auth__foot">Open source · Self-hostable · Independent design, not affiliated with any commercial parental-control product.<br /><a href="/api/docs" target="_blank" rel="noreferrer">API documentation</a></p>
     </div>`;
 }
@@ -616,11 +615,62 @@ function otpBlock(isRegister, method) {
   } novalidate>${body}</form>`;
 }
 
+/**
+ * Password reset: ask for an emailed code, then set a new password with it. The code
+ * only works for a reset, so a sign-in code cannot be reused here (or the reverse).
+ */
+function resetBlock() {
+  const reset = state.reset;
+  const sent = reset.stage === "code";
+  const emailField = sent
+    ? `<div class="field">
+         <span class="field__label">Code sent to</span>
+         <div class="otp-target">${esc(reset.email)}</div>
+       </div>`
+    : `<div class="field">
+         <label class="field__label" for="reset-email">Email</label>
+         <input class="input" id="reset-email" name="email" type="email" autocomplete="email" value="${esc(
+           reset.email || ""
+         )}" placeholder="you@example.com" />
+       </div>`;
+  return `<div class="auth__divider"><span>Reset your password</span></div>
+    <form class="stack" id="reset-form" novalidate>
+      ${emailField}
+      ${
+        sent && reset.devCode
+          ? `<p class="otp-dev">Local development: no email was sent. The code is <strong>${esc(
+              reset.devCode,
+            )}</strong>.</p>`
+          : ""
+      }
+      ${
+        sent
+          ? `<div class="field">
+               <label class="field__label" for="reset-code">6-digit code</label>
+               <input class="input input--code" id="reset-code" name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="123456" />
+             </div>
+             <div class="field">
+               <label class="field__label" for="reset-password">New password</label>
+               <input class="input" id="reset-password" name="password" type="password" autocomplete="new-password" minlength="8" placeholder="At least 8 characters" />
+             </div>`
+          : ""
+      }
+      <p class="form-error" id="reset-error" role="alert" hidden></p>
+      <button class="btn btn--primary btn--block" type="submit" id="reset-submit">${
+        sent ? "Set new password" : "Email me a reset code"
+      }</button>
+      <div class="otp-links">
+        <button class="btn btn--ghost btn--sm" type="button" data-action="reset-cancel">Back to sign in</button>
+      </div>
+    </form>`;
+}
+
 /** Each mode is its own URL, so the pages can be linked, reloaded and bookmarked. */
 function setAuthMode(mode) {
   state.otpSent = false;
   state.otpEmail = "";
   state.otpDevCode = "";
+  state.reset = null;
   const href = mode === "register" ? "/register" : "/login";
   if (location.pathname !== href) history.pushState({}, "", href);
   renderAuth(mode);
@@ -633,6 +683,7 @@ async function finishSignIn(result, message) {
   state.otpSent = false;
   state.otpEmail = "";
   state.otpDevCode = "";
+  state.reset = null;
   await attachSession({ user: result.user, families: result.families });
   connectSocket();
   history.replaceState({}, "", viewPath("home"));
@@ -1007,6 +1058,7 @@ function homeView() {
   return `
     ${devicePill()}
     <div class="stack" style="margin-top:14px">
+      ${liveSessionCard()}
       ${mapCard()}
       <div class="card card--navy">
         <div class="row row--between">
@@ -1241,59 +1293,67 @@ function usageView() {
 }
 
 /* ----------------------------------------------------------- alerts view */
+/**
+ * The visible-session card. "Watch live" appears once the phone has approved; the
+ * request form appears when nothing is running. The dashboard and the Alerts page both
+ * use it, so a parent never has to hunt for the camera.
+ */
+function liveSessionCard() {
+  const running = (state.sessions || []).find((session) =>
+    ["WAITING_FOR_DEVICE", "ACTIVE"].includes(session.status),
+  );
+  if (!running) {
+    return `<div class="card">
+      <div class="card__head">
+        <div>
+          <h2 class="card__title">Live sessions</h2>
+          <p class="card__hint">Screen, camera and microphone stay off until the phone user approves.</p>
+        </div>
+        <button class="btn btn--sm btn--primary" data-action="request-session">Request</button>
+      </div>
+      <p class="empty" style="padding:14px">No session is pending. Requests expire after two minutes and every session is logged.</p>
+    </div>`;
+  }
+  return `<div class="card card--navy">
+    <div class="row row--between">
+      <p class="card__hint">Visible session</p>
+      <span class="chip" style="background:rgba(255,255,255,.16);color:#fff">${esc(
+        running.status.replace("_", " ")
+      )}</span>
+    </div>
+    <div class="big-time"><span class="big-time__value" style="font-size:24px">${esc(
+      running.type.replace("_", " ")
+    )}</span></div>
+    <p class="card__hint">${esc(running.purpose || "No purpose given")} · max ${Math.round(
+      running.max_duration_s / 60
+    )} min</p>
+    <div class="btn-row" style="margin-top:14px">
+      ${
+        running.status === "ACTIVE"
+          ? `<button class="btn btn--primary" data-action="watch-session" data-id="${
+              running.id
+            }">${icon("play")} Watch live</button>
+             <button class="btn" data-action="stop-session" data-id="${
+               running.id
+             }">${icon("stop")} Stop</button>`
+          : `<span class="chip" style="background:rgba(255,255,255,.18);color:#fff">Waiting for device approval</span>`
+      }
+    </div>
+  </div>`;
+}
+
 function alertsView() {
   const device = currentDevice();
   if (!device) {
     return `<div class="empty">Pair a phone to receive place alerts, notification metadata and session requests.</div>`;
   }
   const fences = state.geo?.geofences || [];
-  const sessions = state.sessions || [];
   const events = state.fenceEvents || [];
   const notifications = (state.activity || []).filter((item) => item.kind === "notification").slice(0, 6);
 
-  const sessionCard = sessions.find((session) => ["WAITING_FOR_DEVICE", "ACTIVE"].includes(session.status));
-
   return `
     <div class="stack">
-      ${
-        sessionCard
-          ? `<div class="card card--navy">
-              <div class="row row--between">
-                <p class="card__hint">Visible session</p>
-                <span class="chip" style="background:rgba(255,255,255,.16);color:#fff">${esc(
-                  sessionCard.status.replace("_", " ")
-                )}</span>
-              </div>
-              <div class="big-time"><span class="big-time__value" style="font-size:24px">${esc(
-                sessionCard.type.replace("_", " ")
-              )}</span></div>
-              <p class="card__hint">${esc(sessionCard.purpose || "No purpose given")} · max ${Math.round(
-                sessionCard.max_duration_s / 60
-              )} min</p>
-              <div class="btn-row" style="margin-top:14px">
-                ${
-                  sessionCard.status === "ACTIVE"
-                    ? `<button class="btn btn--primary" data-action="watch-session" data-id="${
-                        sessionCard.id
-                      }">${icon("play")} Watch live</button>
-                       <button class="btn" data-action="stop-session" data-id="${
-                         sessionCard.id
-                       }">${icon("stop")} Stop</button>`
-                    : `<span class="chip" style="background:rgba(255,255,255,.18);color:#fff">Waiting for device approval</span>`
-                }
-              </div>
-            </div>`
-          : `<div class="card">
-              <div class="card__head">
-                <div>
-                  <h2 class="card__title">Live sessions</h2>
-                  <p class="card__hint">Screen, camera and microphone stay off until the phone user approves.</p>
-                </div>
-                <button class="btn btn--sm btn--primary" data-action="request-session">Request</button>
-              </div>
-              <p class="empty" style="padding:14px">No session is pending. Requests expire after two minutes and every session is logged.</p>
-            </div>`
-      }
+      ${liveSessionCard()}
 
       <div class="card">
         <div class="card__head">
@@ -2010,6 +2070,69 @@ async function openLiveView(sessionId) {
   }
 }
 
+/** Step 1 asks for a reset code, step 2 sets the new password and signs in. */
+async function submitReset(form) {
+  const errorEl = $("#reset-error");
+  const submit = $("#reset-submit");
+  const sent = state.reset?.stage === "code";
+  const fail = (message) => {
+    errorEl.textContent = message;
+    errorEl.hidden = false;
+    submit.disabled = false;
+    submit.textContent = sent ? "Set new password" : "Email me a reset code";
+  };
+  errorEl.hidden = true;
+  submit.disabled = true;
+
+  if (!sent) {
+    const email = ($("#reset-email")?.value || "").trim();
+    if (!email) {
+      submit.disabled = false;
+      return fail("Enter the email address of your account.");
+    }
+    submit.textContent = "Sending…";
+    try {
+      const answer = await api("/auth/password/reset", {
+        method: "POST",
+        body: { email },
+        token: "",
+      });
+      state.reset = {
+        stage: "code",
+        email: answer.email || email,
+        devCode: answer.dev_code || "",
+      };
+      renderAuth(authModeFromPath());
+      const field = $("#reset-code");
+      if (field) field.focus();
+      toast(
+        answer.email
+          ? "Reset code sent. It works once and expires in 10 minutes."
+          : "If that address has an account, a reset code is on its way.",
+      );
+    } catch (error) {
+      fail(error.message);
+    }
+    return;
+  }
+
+  const code = ($("#reset-code")?.value || "").trim();
+  const password = $("#reset-password").value;
+  if (!/^\d{6}$/.test(code)) return fail("Enter the 6-digit code from the email.");
+  if (password.length < 8) return fail("Passwords need at least 8 characters.");
+  submit.textContent = "Saving…";
+  try {
+    const result = await api("/auth/password/reset/confirm", {
+      method: "POST",
+      body: { email: state.reset.email, code, password },
+      token: "",
+    });
+    await finishSignIn(result, "Password updated — you are signed in");
+  } catch (error) {
+    fail(error.message);
+  }
+}
+
 /* ------------------------------------------------------------- handlers */
 const actions = {
   "switch-view": (element) => {
@@ -2034,13 +2157,14 @@ const actions = {
     const mode = element.dataset.mode === "register" ? "register" : "login";
     location.href = `/v1/auth/google/start?mode=${encodeURIComponent(mode)}`;
   },
-  "use-demo": () => {
-    const demo = state.meta?.demo_login;
-    if (!demo) return;
-    $("#auth-email").value = demo.email;
-    $("#auth-password").value = demo.password;
-    setAuthMode("login");
-    submitAuth($("#auth-form"));
+  "forgot-password": () => {
+    const typed = ($("#auth-email")?.value || "").trim();
+    state.reset = { stage: "email", email: typed, devCode: "" };
+    renderAuth("login");
+  },
+  "reset-cancel": () => {
+    state.reset = null;
+    renderAuth("login");
   },
   "toggle-device-menu": () => {
     state.deviceMenuOpen = !state.deviceMenuOpen;
@@ -2592,6 +2716,7 @@ const actions = {
 const submits = {
   "auth-form": (form) => submitAuth(form),
   "otp-form": (form) => submitOtp(form),
+  "reset-form": (form) => submitReset(form),
   "session-form": async () => {
     const form = $("#session-form");
     try {

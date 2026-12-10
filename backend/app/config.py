@@ -61,7 +61,9 @@ class Settings:
         self.max_accuracy_m = _int("GUARDIANX_MAX_ACCURACY_M", 200)
         self.stale_point_seconds = _int("GUARDIANX_STALE_POINT_SECONDS", 600)
         self.allow_registration = os.getenv("GUARDIANX_ALLOW_REGISTRATION", "1") == "1"
-        self.dev_seed = os.getenv("GUARDIANX_SEED_DEMO", "1") == "1"
+        # Local-only switch: allows the development signing secret. Never set it on a
+        # server that real families use.
+        self.dev_mode = os.getenv("GUARDIANX_DEV", "0") == "1"
         self.cors_origins = [
             o.strip() for o in os.getenv("GUARDIANX_CORS_ORIGINS", "").split(",") if o.strip()
         ]
@@ -80,6 +82,11 @@ class Settings:
         # coturn `use-auth-secret`: short-lived credentials derived per session.
         self.turn_secret = os.getenv("GUARDIANX_TURN_SECRET", "").strip()
         self.media_ttl_seconds = _int("GUARDIANX_MEDIA_CREDENTIAL_TTL", 3600)
+
+    @property
+    def secret_is_default(self) -> bool:
+        """True while the placeholder secret from `.env.example` is still in use."""
+        return self.secret.strip() in ("", "dev-insecure-change-me")
 
     @property
     def google_enabled(self) -> bool:

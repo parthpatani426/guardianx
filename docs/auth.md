@@ -9,6 +9,7 @@ prove you own an address, not a second identity provider.
 | Email + password | types an address and password | nothing |
 | Google | presses **Continue with Google** | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` |
 | Emailed code | types their address, receives 6 digits, pastes them | `GUARDIANX_SMTP_*` or `RESEND_API_KEY` |
+| Password reset | types their address, receives 6 digits, sets a new password | `GUARDIANX_SMTP_*` or `RESEND_API_KEY` |
 
 A method whose configuration is missing is **hidden** in the UI (and answers `503` with
 an explanation if called directly). Nothing silently pretends to work.
@@ -111,11 +112,27 @@ provider is required. Never enable it on a server that other people use.
 | Lifetime | 10 minutes |
 | Wrong tries | 5, then the code is burned |
 | Resend cooldown | 30 seconds per address (`429` with the wait) |
-| Live codes | one per address; a new one retires the previous |
+| Live codes | one per address and purpose; a new one retires the previous |
 | Per-IP limits | 12 requests / 15 min, 30 verifications / 15 min |
 
 Audit events: `auth.register` (provider `email_otp`) and `auth.login` (provider
 `email_otp`).
+
+## Password reset
+
+**Forgot your password?** on `/login` (or `POST /v1/auth/password/reset`, then
+`POST /v1/auth/password/reset/confirm`) emails a 6-digit code that lets the owner set a
+new password. A successful reset signs the person in with the new password.
+
+* A reset code is stored with `purpose = "reset"`. A sign-in code cannot reset a password
+  and a reset code cannot sign anyone in: the lookup filters on the purpose.
+* An address with no account gets the same `{"sent": true}` answer and **no email**, so the
+  endpoint cannot be used to find out who has an account.
+* The same lifetime, wrong-try limit and resend cooldown apply, with 8 reset requests per
+  15 minutes per IP.
+* A successful reset writes `auth.password_reset` to the family audit trail.
+* The link is hidden when no mail transport is configured. Without email, sign in with
+  Google or an emailed sign-in code instead.
 
 ## Troubleshooting
 
@@ -131,6 +148,5 @@ Audit events: `auth.register` (provider `email_otp`) and `auth.login` (provider
 
 ## Known gaps
 
-* No password reset by email yet (the OTP path works as a passwordless fallback).
 * No refresh-token rotation: tokens are bearer tokens with `GUARDIANX_TOKEN_TTL_MINUTES`.
 * Password hashing is PBKDF2-SHA256 (260k iterations), not Argon2id.

@@ -18,6 +18,8 @@ from .schemas import (
     LoginRequest,
     OtpRequest,
     OtpVerify,
+    PasswordResetConfirm,
+    PasswordResetRequest,
     RegisterRequest,
 )
 from .security import create_token, hash_password, verify_password
@@ -182,6 +184,25 @@ def otp_verify(payload: OtpVerify, request: Request, db: Session = Depends(get_d
     """Sign in with the emailed code; a new address becomes a new account + family."""
     enforce_rate_limit(request, "otp_verify", 30, 900)
     user = otp_auth.verify_code(db, payload.email, payload.code)
+    return _session_payload(user, db)
+
+
+@router.post("/auth/password/reset")
+def password_reset_request(
+    payload: PasswordResetRequest, request: Request, db: Session = Depends(get_db)
+):
+    """Email a reset code. The answer is the same whether or not the account exists."""
+    enforce_rate_limit(request, "password_reset", 8, 900)
+    return otp_auth.request_reset_code(db, payload.email)
+
+
+@router.post("/auth/password/reset/confirm")
+def password_reset_confirm(
+    payload: PasswordResetConfirm, request: Request, db: Session = Depends(get_db)
+):
+    """Set the new password with the emailed code, then sign the user in."""
+    enforce_rate_limit(request, "password_reset_confirm", 20, 900)
+    user = otp_auth.reset_password(db, payload.email, payload.code, payload.password)
     return _session_payload(user, db)
 
 

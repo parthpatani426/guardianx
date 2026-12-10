@@ -1,7 +1,7 @@
 # GuardianX self-hosted stack: API + web client, PostgreSQL, TLS reverse proxy.
 #   1. cp ../.env.example ../.env  and set GUARDIANX_SECRET
 #   2. docker compose --env-file ../.env up -d --build
-#   3. docker compose exec app python -m app.seed   (optional demo family)
+#   3. open the site and create the first guardian account
 services:
   db:
     image: postgres:16-alpine
@@ -27,7 +27,6 @@ services:
     environment:
       GUARDIANX_SECRET: ${GUARDIANX_SECRET:?set GUARDIANX_SECRET in .env}
       GUARDIANX_DATABASE_URL: postgresql+psycopg://guardianx:${POSTGRES_PASSWORD:-guardianx}@db:5432/guardianx
-      GUARDIANX_SEED_DEMO: ${GUARDIANX_SEED_DEMO:-0}
       GUARDIANX_ALLOW_REGISTRATION: ${GUARDIANX_ALLOW_REGISTRATION:-1}
       GUARDIANX_LOCATION_RETENTION_DAYS: ${GUARDIANX_LOCATION_RETENTION_DAYS:-14}
       GUARDIANX_NOTIFICATION_RETENTION_DAYS: ${GUARDIANX_NOTIFICATION_RETENTION_DAYS:-7}
@@ -36,6 +35,17 @@ services:
       GUARDIANX_STUN_URLS: ${GUARDIANX_STUN_URLS:-stun:stun.l.google.com:19302}
       GUARDIANX_TURN_URL: ${GUARDIANX_TURN_URL:-}
       GUARDIANX_TURN_SECRET: ${GUARDIANX_TURN_SECRET:-}
+      GUARDIANX_TURN_USERNAME: ${GUARDIANX_TURN_USERNAME:-}
+      GUARDIANX_TURN_CREDENTIAL: ${GUARDIANX_TURN_CREDENTIAL:-}
+      # Emailed sign-in codes and password reset. Without one of these the
+      # email options stay hidden and password/Google keep working.
+      GUARDIANX_SMTP_HOST: ${GUARDIANX_SMTP_HOST:-}
+      GUARDIANX_SMTP_PORT: ${GUARDIANX_SMTP_PORT:-587}
+      GUARDIANX_SMTP_USER: ${GUARDIANX_SMTP_USER:-}
+      GUARDIANX_SMTP_PASSWORD: ${GUARDIANX_SMTP_PASSWORD:-}
+      GUARDIANX_SMTP_TLS: ${GUARDIANX_SMTP_TLS:-1}
+      GUARDIANX_MAIL_FROM: ${GUARDIANX_MAIL_FROM:-}
+      RESEND_API_KEY: ${RESEND_API_KEY:-}
       # Google Sign-In. Leave blank to hide the button on the sign-in pages.
       GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
       GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}

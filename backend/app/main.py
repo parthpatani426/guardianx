@@ -40,18 +40,20 @@ async def lifespan(app: FastAPI):
     loop = asyncio.get_running_loop()
     hub.bind(loop)
     signal_hub.bind(loop)
-    if settings.dev_seed:
-        from .seed import ensure_demo_fresh, seed_if_empty
-
-        try:
-            if seed_if_empty():
-                log.info("Seeded the demo family %s", "parent@guardianx.local")
-            elif ensure_demo_fresh():
-                log.info("Demo family refreshed to today (usage, trip, heartbeat)")
-        except Exception as exc:  # noqa: BLE001 - a demo refresh must never block boot
-            log.warning("Demo seed refresh skipped: %s", exc)
-    if settings.secret.startswith("dev-insecure"):
-        log.warning("GUARDIANX_SECRET is the development default - set a real secret before exposing this server.")
+    if settings.secret_is_default and not settings.dev_mode:
+        raise RuntimeError(
+            "GUARDIANX_SECRET is still the development default. Generate one with "
+            "python -c 'import secrets;print(secrets.token_urlsafe(48))', put it in .env "
+            "and start again. For a throwaway local instance set GUARDIANX_DEV=1."
+        )
+    log.info(
+        "GuardianX %s ready - registration %s, email sign-in %s, Google sign-in %s, media %s",
+        app.version,
+        "open" if settings.allow_registration else "closed",
+        "on" if settings.email_enabled else "off",
+        "on" if settings.google_enabled else "off",
+        "on" if settings.media_enabled else "off",
+    )
     yield
 
 
@@ -105,7 +107,6 @@ def health():
         "status": "ok",
         "service": "guardianx",
         "version": app.version,
-        "seed_demo": settings.dev_seed,
     }
 
 
@@ -149,9 +150,7 @@ def meta():
         "registration_open": settings.allow_registration,
         "google_login": {"enabled": settings.google_enabled},
         "email_otp": {"enabled": settings.email_enabled},
-        "demo_login": {"email": "parent@guardianx.local", "password": "guardianx123"}
-        if settings.dev_seed
-        else None,
+        "password_reset": {"enabled": settings.email_enabled},
     }
 
 

@@ -118,6 +118,16 @@ class PolicyUpdate(BaseModel):
     version: int | None = None
 
 
+class PasswordResetRequest(BaseModel):
+    email: str = Field(min_length=3, max_length=255)
+
+
+class PasswordResetConfirm(BaseModel):
+    email: str = Field(min_length=3, max_length=255)
+    code: str = Field(min_length=4, max_length=10)
+    password: str = Field(min_length=8, max_length=200)
+
+
 class PolicyAck(BaseModel):
     applied_version: int
     status: str = "applied"

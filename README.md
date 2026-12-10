@@ -37,19 +37,20 @@ python -m venv .venv
 # source .venv/bin/activate && pip install -r backend/requirements.txt  # macOS / Linux
 
 cd backend
-python -m app.seed          # creates the demo family (synthetic data only)
 python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
 
 Open <http://127.0.0.1:8000>.
 
-Demo sign-in: **parent@guardianx.local** / **guardianx123** — one paired phone
-(“Emily’s phone”) with three days of synthetic location, usage and place history.
-The demo family is only created when the database is empty and
-`GUARDIANX_SEED_DEMO` is not `0`. At startup the demo device is topped up to the current
-day (today's usage, a fresh trip, a recent heartbeat), so the console never shows an
-empty “today” after the machine has been idle. It never duplicates a day and never
-touches a real account.
+There is no demo data, no seeded family and no default password. A new database is empty:
+the first person to open the site creates the guardian account on `/register` (or with
+Google, or an emailed code), then **Profile → Pair a device** gives a one-time code for a
+real phone. Until a phone is paired, every screen says so instead of showing invented
+history.
+
+Set a real `GUARDIANX_SECRET` before the first start: the API refuses to boot while the
+placeholder from `.env.example` is in use. `GUARDIANX_DEV=1` relaxes that check for a
+throwaway local instance and nothing else.
 
 ### Sign-in
 
@@ -57,9 +58,10 @@ Three ways in, all issuing the same GuardianX session:
 
 | Method | Needs | Notes |
 | --- | --- | --- |
-| Email + password | nothing | works out of the box, including the demo account |
+| Email + password | nothing | create the first account on `/register` |
 | Google | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | OAuth 2.0 + PKCE, server-side; button hidden when unset |
 | Emailed 6-digit code | `GUARDIANX_SMTP_*` or `RESEND_API_KEY` | passwordless; tab hidden when unset |
+| Password reset | `GUARDIANX_SMTP_*` or `RESEND_API_KEY` | emailed code sets a new password; link hidden when unset |
 
 Every screen is a real URL: `/login`, `/register`, `/dashboard`, `/usage`, `/alerts`,
 `/profile`, `/companion`. Setup and security rules: [docs/auth.md](docs/auth.md).
@@ -151,6 +153,7 @@ All routes are under `/v1`. Interactive docs: `/api/docs` (OpenAPI at
 | Method | Endpoint | Purpose |
 | --- | --- | --- |
 | POST | `/auth/register`, `/auth/login` | account + session |
+| POST | `/auth/password/reset`, `/auth/password/reset/confirm` | emailed reset code, then a new password |
 | GET | `/auth/me` | user and families |
 | POST | `/families` | create family |
 | GET | `/families/{id}/dashboard` | devices, latest fixes, alerts |
@@ -214,17 +217,18 @@ child-protection/privacy law before real use; this README is not legal advice.
 
 ```bash
 cd backend
-python tests/smoke.py          # API + authorization, against a running server on :8000
+python tests/smoke.py          # API + authorization
 python tests/google_auth.py    # Google OAuth 2.0 + PKCE against a stub identity provider
 python tests/otp_auth.py       # emailed sign-in codes against a local SMTP sink
 python tests/media_grants.py   # standing access: grant, auto-approve, revoke, consent gate
 python tests/media_signal.py   # WebRTC signalling: auth, SDP/ICE relay, teardown
 ```
 
-The Google and email-code suites start their own server on a free port with a fresh
-database, so they need no credentials and never touch your data.
+Every suite starts its own server on a free port with a fresh database, so the runs need
+no credentials and never touch your data. Pass a base URL (`python tests/smoke.py
+http://127.0.0.1:8000`) to run the same checks against a server that is already up.
 
-200 checks (68 + 37 + 37 + 35 + 23) covering sign-in, dashboard, pairing (expiry/replay/one-time), consent
+199 checks (67 + 37 + 37 + 35 + 23) covering sign-in, dashboard, pairing (expiry/replay/one-time), consent
 gating, location quality gates, geofence dwell (single ENTER, no duplicate while
 inside, dedupe, impossible coordinates), midnight usage splitting, policy
 versioning + acknowledgement + evaluation, notification redaction, the full media
@@ -236,8 +240,9 @@ session lifecycle, audit trail, revocation and export.
 cp .env.example .env          # set GUARDIANX_SECRET and GUARDIANX_DOMAIN
 cd deploy
 docker compose --env-file ../.env up -d --build
-docker compose exec app python -m app.seed      # optional demo data
 ```
+
+Then open the site and create the first guardian account. There is nothing to seed.
 
 Caddy terminates TLS and proxies to the app; only 80/443 are published and
 PostgreSQL is never exposed. Nightly retention:
@@ -265,7 +270,8 @@ self-expiring.
 
 How a live view works:
 
-1. Parent requests a capability on a device (`POST /v1/media-sessions`).
+1. Parent requests a capability on a device — **Request** on the dashboard or the Alerts
+   page (`POST /v1/media-sessions`).
 2. The Companion shows the purpose, capability and duration, and the user approves
    (or denies) it. Unapproved sessions cannot open a signalling channel at all.
 3. Both peers open `/v1/media-sessions/{id}/ws`. Authorization is per session: a

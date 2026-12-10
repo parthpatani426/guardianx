@@ -150,7 +150,6 @@ def start_app(port: int, db_path: Path, env_extra: dict) -> subprocess.Popen:
     env = {
         **os.environ,
         "GUARDIANX_DB_PATH": str(db_path),
-        "GUARDIANX_SEED_DEMO": "0",
         "GUARDIANX_SECRET": "test-secret-for-google-flow",
         **env_extra,
     }

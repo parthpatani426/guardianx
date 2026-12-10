@@ -55,10 +55,34 @@ def send_login_code(to: str, code: str, minutes: int) -> None:
         f"<p style=\"margin:0;color:#5b6270\">Works once. Expires in {minutes} minutes.</p>"
         "</div>"
     )
+    _deliver(to, subject, text, html, code, "sign-in")
 
+
+def send_reset_code(to: str, code: str, minutes: int) -> None:
+    """Deliver a password-reset code. Only sent to an address that has an account."""
+    subject = f"{code} is your GuardianX password reset code"
+    text = (
+        f"Your GuardianX password reset code is {code}.\n\n"
+        f"It works once and expires in {minutes} minutes.\n"
+        "If you did not ask to reset your password, ignore this message — nothing has "
+        "changed and your current password still works.\n"
+    )
+    html = (
+        "<div style=\"font-family:system-ui,-apple-system,Segoe UI,sans-serif;padding:24px\">"
+        "<p style=\"margin:0 0 8px;color:#5b6270\">Reset your GuardianX password</p>"
+        f"<p style=\"margin:0 0 16px;font-size:30px;font-weight:700;letter-spacing:6px\">{code}</p>"
+        f"<p style=\"margin:0;color:#5b6270\">Works once. Expires in {minutes} minutes. "
+        "If you did not ask for this, your password still works and nothing has changed.</p>"
+        "</div>"
+    )
+    _deliver(to, subject, text, html, code, "password reset")
+
+
+def _deliver(to: str, subject: str, text: str, html: str, code: str, label: str) -> None:
+    """Send through the configured transport, or raise: the caller reports the failure."""
     mode = transport()
     if mode == "log":
-        log.warning("GUARDIANX_OTP_DEV_LOG is on: sign-in code for %s is %s", to, code)
+        log.warning("GUARDIANX_OTP_DEV_LOG is on: %s code for %s is %s", label, to, code)
         return
     if mode == "smtp":
         _send_smtp(to, subject, text, html)

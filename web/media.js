@@ -58,6 +58,16 @@ export class MediaSession {
         await this._offer();
       } else {
         this._emit("waiting", "Waiting for the device to start sending…");
+        // Real-world helper: the phone must tap "Start" itself. Say so instead of
+        // showing a silent black frame when it has not happened yet.
+        this._waitTimer = setTimeout(() => {
+          if (this._active && !this.remoteStream) {
+            this._emit(
+              "waiting",
+              "The phone is connected but has not started the camera. Ask them to tap Start on the Companion screen."
+            );
+          }
+        }, 20000);
       }
     } catch (error) {
       this.stop("error");
@@ -119,6 +129,7 @@ export class MediaSession {
         }
         if (message.type === "peer_joined") {
           this._emit("peer_joined", "Both sides are connected…");
+          this._onPeerJoined();
           return;
         }
         if (message.kind) this._onSignal(message);
@@ -162,6 +173,7 @@ export class MediaSession {
     pc.addEventListener("connectionstatechange", () => {
       const state = pc.connectionState;
       if (state === "connected") {
+        clearTimeout(this._waitTimer);
         this._emit("connected", this.role === "viewer" ? "Live" : "Live on this device");
       } else if (state === "connecting") {
         this._emit("connecting", "Establishing the direct connection…");
@@ -183,6 +195,28 @@ export class MediaSession {
         this._emit("connected", "Live");
       });
     }
+  }
+
+  /**
+   * A viewer can join after the sharer already sent its offer, and the server keeps no
+   * history of SDP. Re-send (or restart) the offer so a late viewer still gets video.
+   */
+  _onPeerJoined() {
+    if (this.role !== "sharer" || !this.pc) return;
+    const renegotiate = async () => {
+      try {
+        const offer = await this.pc.createOffer({ iceRestart: true });
+        await this.pc.setLocalDescription(offer);
+        this._send({
+          kind: "offer",
+          type: this.pc.localDescription.type,
+          sdp: this.pc.localDescription.sdp,
+        });
+      } catch (error) {
+        this.onError(error);
+      }
+    };
+    renegotiate();
   }
 
   async _offer() {
@@ -242,6 +276,8 @@ export class MediaSession {
     if (this._closed) return;
     this._closed = true;
     this._active = false;
+    clearTimeout(this._waitTimer);
+    this._waitTimer = null;
     try {
       this.pc?.close();
     } catch {

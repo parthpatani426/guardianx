@@ -2,6 +2,8 @@
 
     python tests/media_grants.py [base-url]
 
+With no argument it starts its own server on a free port with an empty database.
+
 Covers the change from "approve every single request" to "approve a capability once,
 bounded and revocable", including the consent gate, both revocation paths, session
 teardown and the audit trail.
@@ -14,7 +16,9 @@ import urllib.error
 import urllib.request
 import uuid
 
-BASE = (sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:8000").rstrip("/")
+from harness import start_app, stop_app
+
+BASE = (sys.argv[1] if len(sys.argv) > 1 else "").rstrip("/")
 
 FAILURES: list[str] = []
 CHECKS = 0
@@ -49,13 +53,32 @@ def call(method: str, path: str, body=None, token: str | None = None):
 
 
 def main() -> int:
+    global BASE
+    if BASE:
+        return run()
+
+    app_process, BASE, db_path = start_app()
+    try:
+        return run()
+    finally:
+        stop_app(app_process, db_path)
+
+
+def run() -> int:
     print(f"GuardianX standing-access test against {BASE}")
 
     status, login = call(
-        "POST", "/v1/auth/login", {"email": "parent@guardianx.local", "password": "guardianx123"}
+        "POST",
+        "/v1/auth/register",
+        {
+            "email": f"grant-parent-{uuid.uuid4().hex[:8]}@example.com",
+            "password": "grant-pass-123",
+            "display_name": "Parent",
+            "family_name": "Grant family",
+        },
     )
-    if status != 200:
-        print("  FAIL  demo login (seed the database first)")
+    if status != 201:
+        print(f"  FAIL  account registration ({status}: {login})")
         return 1
     token = login["token"]
     family_id = login["families"][0]["id"]
@@ -298,7 +321,7 @@ def main() -> int:
     )
     check(status == 401, "a user token cannot grant device standing access")
 
-    # Leave the shared demo family as it was: this test runs against the live seed.
+    # Leave the throwaway family as it was found.
     status, _ = call("DELETE", f"/v1/devices/{device_id}/link", token=token)
     check(status == 200, "the test device is unlinked again")
 

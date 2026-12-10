@@ -1,7 +1,10 @@
-"""GuardianX API smoke test - exercises auth, enrollment, telemetry and authorization.
+"""GuardianX API smoke test - auth, enrollment, telemetry and authorization.
 
-Run with the server on http://127.0.0.1:8000:
-    python tests/smoke.py
+    python tests/smoke.py [base-url]
+
+With no argument it starts its own server on a free port with an empty database, so a
+run never reads or changes the data of a real deployment. A URL argument runs the same
+checks against an existing server instead.
 """
 from __future__ import annotations
 
@@ -14,7 +17,9 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
-BASE = sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:8000"
+from harness import start_app, stop_app
+
+BASE = (sys.argv[1] if len(sys.argv) > 1 else "").rstrip("/")
 FAILURES: list[str] = []
 CHECKS = 0
 
@@ -52,38 +57,46 @@ def iso(dt: datetime) -> str:
 
 
 def main() -> int:
+    global BASE
+    if BASE:
+        return run()
+
+    app_process, BASE, db_path = start_app()
+    try:
+        return run()
+    finally:
+        stop_app(app_process, db_path)
+
+
+def run() -> int:
     print(f"GuardianX smoke test against {BASE}")
 
     status, health = call("GET", "/health")
     check(status == 200 and health.get("status") == "ok", "health endpoint responds")
 
-    status, login = call(
-        "POST", "/v1/auth/login", {"email": "parent@guardianx.local", "password": "guardianx123"}
+    email = f"smoke-{uuid.uuid4().hex[:8]}@guardianx.local"
+    password = "smoke-pass-123"
+    status, registered = call(
+        "POST",
+        "/v1/auth/register",
+        {"email": email, "password": password, "family_name": "Smoke family"},
     )
-    check(status == 200 and "token" in login, "demo parent can sign in")
-    token = login.get("token", "")
-    family_id = (login.get("families") or [{}])[0].get("id", "")
-    check(bool(family_id), "login returns the family")
+    check(status == 201 and "token" in registered, "a new account can register")
+    family_id = (registered.get("families") or [{}])[0].get("id", "")
+    check(bool(family_id), "registration creates the family")
 
-    status, bad = call(
-        "POST", "/v1/auth/login", {"email": "parent@guardianx.local", "password": "wrong-pass"}
-    )
+    status, login = call("POST", "/v1/auth/login", {"email": email, "password": password})
+    check(status == 200 and "token" in login, "the account can sign in with its password")
+    token = login.get("token", "")
+
+    status, bad = call("POST", "/v1/auth/login", {"email": email, "password": "wrong-pass"})
     check(status == 401, "wrong password is rejected")
 
     status, dashboard = call("GET", f"/v1/families/{family_id}/dashboard", token=token)
-    check(status == 200 and dashboard.get("devices"), "dashboard returns seeded devices")
-    seeded = dashboard["devices"][0]
-    check(seeded.get("latest_location") is not None, "seeded device has a latest location")
-    check(seeded.get("today_seconds", 0) > 0, "seeded device has usage today")
-
-    status, route = call("GET", f"/v1/devices/{seeded['id']}/locations", token=token)
-    check(status == 200 and len(route.get("points", [])) > 5, "route history returns points")
-    check(any(f["name"] == "School" for f in route.get("geofences", [])), "geofences included in map")
-    check(route.get("distance_m", 0) > 100, "route distance is computed")
-
-    status, usage = call("GET", f"/v1/devices/{seeded['id']}/usage", token=token)
-    check(status == 200 and usage.get("apps"), "usage summary returns apps")
-    check(len(usage.get("trend", [])) == 7, "usage trend covers 7 days")
+    check(
+        status == 200 and dashboard.get("devices") == [],
+        "a new family starts empty and the dashboard says so",
+    )
 
     # ---- enrollment: one-time code, device-side approval, credential issue
     status, enrollment = call(
@@ -191,9 +204,8 @@ def main() -> int:
     ]
     status, uploaded = call("POST", "/v1/locations", {"points": points}, token=device_token)
     check(status == 200 and uploaded.get("accepted") == 4, "location batch accepted")
-    # Ingestion evaluates every enabled fence in the family, and this test reuses the
-    # demo family, so look only at the fence created above instead of assuming it is
-    # the only place that exists.
+    # Ingestion evaluates every enabled fence in the family, so look only at the fence
+    # created above instead of assuming it is the only place that exists.
     events = [
         event for event in (uploaded.get("geofence_events") or [])
         if event.get("geofence_id") == fence_id
@@ -230,8 +242,18 @@ def main() -> int:
     )
     check(len(invalid.get("rejected", [])) == 1, "impossible coordinates are rejected")
 
-    # Leave the shared demo family as we found it: repeated runs must not pile up
-    # fences that later runs would then have to reason about.
+    status, route = call("GET", f"/v1/devices/{test_device}/locations", token=token)
+    check(
+        status == 200 and len(route.get("points", [])) >= 4,
+        "route history returns the points the device uploaded",
+    )
+    check(route.get("distance_m", 0) > 100, "route distance is computed")
+    check(
+        any(f["name"] == "Smoke fence" for f in route.get("geofences", [])),
+        "geofences are included in the map payload",
+    )
+
+    # The fence is deleted again so the rest of the run sees a clean family.
     status, _ = call("DELETE", f"/v1/geofences/{fence_id}", token=token)
     check(status == 200, "the test fence is removed again")
 
@@ -262,6 +284,8 @@ def main() -> int:
     status, usage_prev = call("GET", f"/v1/devices/{test_device}/usage?day={yesterday}", token=token)
     prev_row = next((a for a in usage_prev.get("apps", []) if a["package_name"] == "com.example.video"), None)
     check(prev_row is not None and prev_row["seconds"] == 30 * 60, "midnight split attributes 30 min to yesterday")
+    check(len(usage_new.get("trend", [])) == 7, "usage trend covers 7 days")
+    check(bool(usage_new.get("apps")), "usage summary lists the uploaded apps")
 
     # ---- policies: versioning, ack, evaluator
     status, policy = call(

@@ -1,6 +1,8 @@
 """WebRTC signalling test: authorization, SDP/ICE relay and teardown.
 
-Run against a live server:  python tests/media_signal.py [base-url]
+    python tests/media_signal.py [base-url]
+
+With no argument it starts its own server on a free port with an empty database.
 Requires the `websockets` package (installed with uvicorn[standard]).
 """
 from __future__ import annotations
@@ -14,7 +16,9 @@ import uuid
 
 import websockets
 
-BASE = (sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:8000").rstrip("/")
+from harness import start_app, stop_app
+
+BASE = (sys.argv[1] if len(sys.argv) > 1 else "").rstrip("/")
 WS_BASE = BASE.replace("http://", "ws://").replace("https://", "wss://")
 
 FAILURES: list[str] = []
@@ -77,13 +81,33 @@ async def expect_closed(socket, timeout: float = 5.0) -> bool:
 
 
 async def main() -> int:
+    global BASE, WS_BASE
+    if BASE:
+        return await run()
+
+    app_process, BASE, db_path = start_app()
+    WS_BASE = BASE.replace("http://", "ws://")
+    try:
+        return await run()
+    finally:
+        stop_app(app_process, db_path)
+
+
+async def run() -> int:
     print(f"GuardianX media signalling test against {BASE}")
 
     status, login = call(
-        "POST", "/v1/auth/login", {"email": "parent@guardianx.local", "password": "guardianx123"}
+        "POST",
+        "/v1/auth/register",
+        {
+            "email": f"media-parent-{uuid.uuid4().hex[:8]}@example.com",
+            "password": "media-pass-123",
+            "display_name": "Parent",
+            "family_name": "Media family",
+        },
     )
-    if status != 200:
-        print("  FAIL  demo login (seed the database first)")
+    if status != 201:
+        print(f"  FAIL  account registration ({status}: {login})")
         return 1
     token = login["token"]
     family_id = login["families"][0]["id"]
@@ -195,7 +219,7 @@ async def main() -> int:
     check(await expect_closed(viewer), "stopping closes the viewer channel")
     check(await expect_closed(sharer), "stopping closes the device channel")
 
-    # Leave the shared demo family as it was: this test runs against the live seed.
+    # Leave the throwaway family as it was found.
     status, _ = call("DELETE", f"/v1/devices/{device_id}/link", token=token)
     check(status == 200, "the test device is unlinked again")
 
