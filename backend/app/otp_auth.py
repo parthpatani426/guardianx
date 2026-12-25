@@ -115,16 +115,20 @@ def _deliver(db: Session, address: str, code: str, kind: str) -> None:
     try:
         if kind == "reset":
             email_delivery.send_reset_code(address, code, minutes)
+        elif kind == "register":
+            email_delivery.send_register_code(address, code, minutes)
         else:
             email_delivery.send_login_code(address, code, minutes)
     except Exception as exc:  # noqa: BLE001 - surface a real delivery failure
         log.warning("Could not deliver a %s code to %s: %s", kind, address, exc)
         _retire(db, address)
         db.commit()
-        message = (
-            "The password-reset email could not be delivered. Try again in a minute."
-            if kind == "reset"
-            else "The sign-in email could not be delivered. Try again, or sign in with a password."
+        message = {
+            "reset": "The password-reset email could not be delivered. Try again in a minute.",
+            "register": "The verification email could not be delivered. Try again in a minute.",
+        }.get(
+            kind,
+            "The sign-in email could not be delivered. Try again, or sign in with a password.",
         )
         raise HTTPException(status.HTTP_502_BAD_GATEWAY, message) from exc
 
@@ -238,6 +242,66 @@ def verify_code(db: Session, email: str, code: str) -> User:
     )
     if families:
         audit(db, families[0].id, "auth.login", actor_user_id=user.id, provider="email_otp")
+    db.commit()
+    return user
+
+
+def request_register_code(db: Session, email: str) -> dict:
+    """Email a verification code before a new account is created. Taken addresses fail."""
+    address = _normalise(email)
+    if db.query(User).filter(User.email == address).one_or_none():
+        raise HTTPException(status.HTTP_409_CONFLICT, "That email already has an account")
+    _require_transport()
+    code = _issue(db, address, "register")
+    _deliver(db, address, code, "register")
+    result = {
+        "sent": True,
+        "email": address,
+        "expires_in": OTP_TTL_SECONDS,
+        "resend_after": OTP_RESEND_COOLDOWN_SECONDS,
+        "delivery": email_delivery.transport(),
+    }
+    if settings.otp_dev_log:
+        result["dev_code"] = code
+    return result
+
+
+def register_with_code(
+    db: Session,
+    email: str,
+    code: str,
+    password: str,
+    display_name: str = "",
+    family_name: str = "My family",
+) -> User:
+    """Check a register code, then create the verified account and its first family."""
+    address = _normalise(email)
+    row = _check(db, address, code, ("register",), "login")
+    if db.query(User).filter(User.email == address).one_or_none():
+        row.consumed_at = utcnow()
+        db.commit()
+        raise HTTPException(status.HTTP_409_CONFLICT, "That email already has an account")
+    try:
+        password_hash = hash_password(password)
+    except ValueError as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from exc
+    now = utcnow()
+    row.consumed_at = now
+    user = User(
+        email=address,
+        display_name=(display_name or address.split("@")[0]).strip()[:120],
+        password_hash=password_hash,
+        email_verified_at=now,
+    )
+    db.add(user)
+    db.flush()
+    family = Family(
+        name=(family_name or "My family").strip()[:120], owner_user_id=user.id
+    )
+    db.add(family)
+    db.flush()
+    db.add(FamilyMember(family_id=family.id, user_id=user.id, role="owner"))
+    audit(db, family.id, "auth.register", actor_user_id=user.id, provider="email_verified")
     db.commit()
     return user
 

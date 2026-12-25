@@ -149,6 +149,8 @@ def start_idp(port: int) -> http.server.ThreadingHTTPServer:
 def start_app(port: int, db_path: Path, env_extra: dict) -> subprocess.Popen:
     env = {
         **os.environ,
+        # Keep the test on its own SQLite file even when backend/.env names Supabase.
+        "GUARDIANX_DATABASE_URL": "",
         "GUARDIANX_DB_PATH": str(db_path),
         "GUARDIANX_SECRET": "test-secret-for-google-flow",
         **env_extra,

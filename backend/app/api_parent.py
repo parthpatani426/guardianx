@@ -16,7 +16,7 @@ from .deps import (
     family_device,
     membership,
 )
-from .events import hub
+from .events import hub, notify_device
 from .media_grants import (
     CAPABILITIES,
     active_grant,
@@ -27,6 +27,7 @@ from .media_grants import (
 from .models import (
     AppCatalog,
     AuditEvent,
+    CheckIn,
     Consent,
     Device,
     DeviceCommand,
@@ -211,6 +212,24 @@ def device_activity(
                 "at": iso(row.requested_at),
                 "title": f"{row.type.replace('_', ' ').title()} session {row.status.replace('_', ' ').lower()}",
                 "detail": row.purpose,
+                "device_id": device.id,
+            }
+        )
+    for row in (
+        db.query(CheckIn)
+        .filter(CheckIn.device_id == device.id)
+        .order_by(CheckIn.requested_at.desc())
+        .limit(limit)
+        .all()
+    ):
+        items.append(
+            {
+                "kind": "check_in",
+                "at": iso(row.answered_at or row.requested_at),
+                "title": (
+                    "Check-in answered" if row.status == "answered" else "Check-in asked"
+                ),
+                "detail": row.message or row.prompt,
                 "device_id": device.id,
             }
         )
@@ -536,11 +555,10 @@ def request_session(
             grant_id=grant.id,
         )
         db.commit()
-        hub.publish(
-            device.family_id,
-            {"type": "session", "session": session_payload(session, device)},
-        )
-        return session_payload(session, device)
+        view = session_payload(session, device)
+        hub.publish(device.family_id, {"type": "session", "session": view})
+        notify_device(device.id, {"type": "session", "session": view})
+        return view
 
     session = MediaSession(
         device_id=device.id,
@@ -562,11 +580,10 @@ def request_session(
         session_type=payload.type,
     )
     db.commit()
-    hub.publish(
-        device.family_id,
-        {"type": "session_request", "session": session_payload(session, device)},
-    )
-    return session_payload(session, device)
+    view = session_payload(session, device)
+    hub.publish(device.family_id, {"type": "session_request", "session": view})
+    notify_device(device.id, {"type": "session_request", "session": view})
+    return view
 
 
 @router.get("/devices/{device_id}/media-grants")
@@ -598,10 +615,9 @@ def revoke_device_media_grant(
         by="guardian",
     )
     db.commit()
-    hub.publish(
-        device.family_id,
-        {"type": "media_grant", "grant": grant_payload(grant), "closed_sessions": closed},
-    )
+    message = {"type": "media_grant", "grant": grant_payload(grant), "closed_sessions": closed}
+    hub.publish(device.family_id, message)
+    notify_device(device.id, message)
     return {"ok": True, "grant": grant_payload(grant), "closed_sessions": closed}
 
 
@@ -649,15 +665,14 @@ def create_command(
         command=payload.type,
     )
     db.commit()
-    hub.publish(
-        device.family_id,
-        {
-            "type": "command",
-            "device_id": device.id,
-            "command": payload.type,
-            "status": "pending",
-        },
-    )
+    message = {
+        "type": "command",
+        "device_id": device.id,
+        "command": payload.type,
+        "status": "pending",
+    }
+    hub.publish(device.family_id, message)
+    notify_device(device.id, message)
     return {
         "id": command.id,
         "type": command.type,

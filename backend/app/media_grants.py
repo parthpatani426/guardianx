@@ -28,10 +28,32 @@ from .timeutil import iso, utcnow
 
 CAPABILITIES = ("screen", "camera", "microphone")
 SESSION_TYPES = {
-    "screen": ("screen",),
-    "camera": ("camera_front", "camera_rear"),
-    "microphone": ("microphone",),
+    "screen": ("screen", "screen_mic"),
+    "camera": (
+        "camera_front",
+        "camera_rear",
+        "camera_front_mic",
+        "camera_rear_mic",
+    ),
+    "microphone": (
+        "microphone",
+        "screen_mic",
+        "camera_front_mic",
+        "camera_rear_mic",
+    ),
 }
+
+
+def capabilities_for(session_type: str) -> list[str]:
+    """A combined session needs every capability it uses."""
+    caps: list[str] = []
+    if session_type.startswith("camera"):
+        caps.append("camera")
+    elif session_type.startswith("screen"):
+        caps.append("screen")
+    if session_type == "microphone" or session_type.endswith("_mic"):
+        caps.append("microphone")
+    return caps
 MAX_GRANT_HOURS = 168
 MIN_SESSION_SECONDS = 30
 MAX_SESSION_SECONDS = 1800
@@ -104,17 +126,24 @@ def grants_view(db: Session, device: Device) -> list[dict]:
 
 
 def active_grant(db: Session, device: Device, session_type: str) -> MediaGrant | None:
-    capability = capability_for(session_type)
-    grant = (
-        db.query(MediaGrant)
-        .filter(MediaGrant.device_id == device.id, MediaGrant.capability == capability)
-        .one_or_none()
-    )
-    if grant is None or not is_active(grant):
+    """The grant that lets this session start now, or None when the phone must approve.
+
+    A camera-with-sound session needs both the camera and the microphone grant, so a
+    missing half sends the request to the phone instead of starting silently.
+    """
+    found: list[MediaGrant] = []
+    for capability in capabilities_for(session_type):
+        grant = (
+            db.query(MediaGrant)
+            .filter(MediaGrant.device_id == device.id, MediaGrant.capability == capability)
+            .one_or_none()
+        )
+        if grant is None or not is_active(grant) or not consent_on(db, device, capability):
+            return None
+        found.append(grant)
+    if not found:
         return None
-    if not consent_on(db, device, capability):
-        return None
-    return grant
+    return min(found, key=lambda grant: grant.max_session_seconds)
 
 
 def upsert_grant(

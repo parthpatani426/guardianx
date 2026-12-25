@@ -20,19 +20,37 @@ ESSENTIAL_PACKAGES = [
 
 
 def default_screen_time() -> dict:
+    # No invented budget and no invented apps: a new phone starts with an empty policy
+    # so every number on the dashboard comes from a real report or a parent's choice.
     return {
         "enabled": True,
-        "daily_limit_minutes": 195,
-        "bedtime": {"enabled": True, "start": "21:30", "end": "07:00"},
-        "app_limits": {
-            "com.instagram.android": {"enabled": True, "daily_minutes": 30},
-            "com.zhiliaoapp.musically": {"enabled": True, "daily_minutes": 20},
-            "com.google.android.youtube": {"enabled": False, "daily_minutes": 45},
-            "com.whatsapp": {"enabled": False, "daily_minutes": 60},
-        },
+        "daily_limit_minutes": 0,
+        "bedtime": {"enabled": False, "start": "21:30", "end": "07:00"},
+        "app_limits": {},
         "always_allowed": [],
         "schedules": [],
     }
+
+# The first builds shipped this sample policy with fixed app limits. An installation that
+# never edited it still shows those invented numbers, so start-up replaces that exact
+# config with the empty default. A config a parent changed is left alone.
+PLACEHOLDER_SCREEN_TIME = {
+    "enabled": True,
+    "daily_limit_minutes": 195,
+    "bedtime": {"enabled": True, "start": "21:30", "end": "07:00"},
+    "app_limits": {
+        "com.instagram.android": {"enabled": True, "daily_minutes": 30},
+        "com.zhiliaoapp.musically": {"enabled": True, "daily_minutes": 20},
+        "com.google.android.youtube": {"enabled": False, "daily_minutes": 45},
+        "com.whatsapp": {"enabled": False, "daily_minutes": 60},
+    },
+    "always_allowed": [],
+    "schedules": [],
+}
+
+
+def is_placeholder(config: dict | None) -> bool:
+    return bool(config) and config == PLACEHOLDER_SCREEN_TIME
 
 
 def default_config(policy_type: str) -> dict:

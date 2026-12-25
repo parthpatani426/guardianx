@@ -13,6 +13,7 @@ from .db import get_db
 from .deps import audit, current_user, enforce_rate_limit, family_device, membership
 from .models import Family, FamilyMember, User
 from .schemas import (
+    AccountUpdate,
     FamilyCreate,
     GoogleExchange,
     LoginRequest,
@@ -20,6 +21,8 @@ from .schemas import (
     OtpVerify,
     PasswordResetConfirm,
     PasswordResetRequest,
+    RegisterCodeRequest,
+    RegisterConfirmRequest,
     RegisterRequest,
 )
 from .security import create_token, hash_password, verify_password
@@ -101,6 +104,34 @@ def register(payload: RegisterRequest, request: Request, db: Session = Depends(g
     db.add(FamilyMember(family_id=family.id, user_id=user.id, role="owner"))
     audit(db, family.id, "auth.register", actor_user_id=user.id)
     db.commit()
+    return _session_payload(user, db)
+
+
+@router.post("/auth/register/code")
+def register_code(payload: RegisterCodeRequest, request: Request, db: Session = Depends(get_db)):
+    """Email a 6-digit code to a new address. An address with an account is refused."""
+    enforce_rate_limit(request, "register_code", 12, 900)
+    if not settings.allow_registration:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Registration is disabled on this server")
+    return otp_auth.request_register_code(db, payload.email)
+
+
+@router.post("/auth/register/confirm", status_code=status.HTTP_201_CREATED)
+def register_confirm(
+    payload: RegisterConfirmRequest, request: Request, db: Session = Depends(get_db)
+):
+    """Create the account after the emailed code is checked. The address is verified."""
+    enforce_rate_limit(request, "register_confirm", 30, 900)
+    if not settings.allow_registration:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Registration is disabled on this server")
+    user = otp_auth.register_with_code(
+        db,
+        payload.email,
+        payload.code,
+        payload.password,
+        display_name=payload.display_name,
+        family_name=payload.family_name,
+    )
     return _session_payload(user, db)
 
 
@@ -208,6 +239,53 @@ def password_reset_confirm(
 
 @router.get("/auth/me")
 def me(db: Session = Depends(get_db), user: User = Depends(current_user)):
+    return {"user": user_payload(user), "families": families_for(db, user)}
+
+
+@router.patch("/auth/me")
+def update_me(
+    payload: AccountUpdate,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: User = Depends(current_user),
+):
+    """Change the sign-in email or the display name. The current password is required,
+    so a stolen session token cannot lock the owner out of the account."""
+    enforce_rate_limit(request, "account_update", 10, 900)
+    if not verify_password(payload.current_password, user.password_hash):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Current password is incorrect")
+
+    changed: list[str] = []
+    if payload.display_name is not None:
+        name = payload.display_name.strip()
+        if not name:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Enter a display name")
+        user.display_name = name[:120]
+        changed.append("display_name")
+    if payload.email is not None:
+        email = payload.email.strip().lower()
+        if not EMAIL_RE.match(email):
+            raise HTTPException(
+                status.HTTP_422_UNPROCESSABLE_ENTITY, "Enter a valid email address"
+            )
+        if email != user.email:
+            if db.query(User).filter(User.email == email).one_or_none():
+                raise HTTPException(status.HTTP_409_CONFLICT, "That email already has an account")
+            user.email = email
+            # The owner typed the new address; it has not been proven by a mail round trip.
+            user.email_verified_at = None
+            changed.append("email")
+
+    if changed:
+        families = families_for(db, user)
+        audit(
+            db,
+            families[0]["id"] if families else None,
+            "auth.profile_updated",
+            actor_user_id=user.id,
+            fields=changed,
+        )
+        db.commit()
     return {"user": user_payload(user), "families": families_for(db, user)}
 
 

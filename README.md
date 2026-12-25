@@ -1,9 +1,10 @@
 # GuardianX
 
 A self-hostable, permission-based family safety and device-management application,
-implemented from the GuardianX specification. Android-first in design; this
-repository ships the **working platform** — API, database, parent console and a
-Companion reference client — that the two Android apps talk to.
+implemented from the GuardianX specification. GuardianX has **two websites** that work
+together: the **Parent site** watches, and the **Child site** runs on the monitored
+device and shares only what its user switches on. The API and database sit behind
+them. Optional Android apps for the same protocol are in `android/`.
 
 GuardianX is an independent open-source design. It does not use, copy or claim any
 proprietary parental-control source code, and it never asks for capabilities Android
@@ -17,17 +18,21 @@ does not grant ordinary apps.
 | --- | --- | --- |
 | FastAPI backend (auth, enrollment, telemetry, policies, sessions, audit) | **Working** | `backend/app` |
 | PostgreSQL / SQLite persistence with the full spec data model | **Working** | `backend/app/models.py` |
-| Parent console (map, screen time, geofences, sessions, permissions, data rights) | **Working** | `web/` |
-| Companion reference client (pairing, consent switches, session approval, policies) | **Working** | `web/` → *Companion* |
+| **Parent site** (map, screen time, geofences, live views, permissions, data rights) | **Working** | `web/` → `/parent` |
+| **Child site** (pairing, consent switches, location sharing, session approval, live capture) | **Working** | `web/` → `/child` |
 | Realtime family channel (WebSocket) | **Working** | `backend/app/events.py`, `backend/app/main.py` |
 | Live WebRTC media (screen / camera / microphone, device-approved) | **Working** | `backend/app/api_media.py`, `web/media.js` |
 | Retention worker, Docker Compose + Caddy deployment | **Working** | `backend/app/retention.py`, `deploy/` |
-| Android Parent / Companion apps (Kotlin, Compose) | Not in this repo | see §10 |
-| WebRTC media transport, file transfer, DPC enforcement | Not implemented (signalling + consent state only) | see §10 |
+| GuardianX Parent app — optional native client (Kotlin, Compose) | **Working** | `android/parent` |
+| GuardianX Child app — optional native client (Kotlin, Compose) | **Working** | `android/companion` |
+| File transfer and DPC enforcement | Not implemented | see §12 |
 
-The parent console and the Companion client are served by the same process at
-`http://127.0.0.1:8000`, which makes the whole loop — enroll, consent, report,
-alert, request a visible session, approve it, audit it — demonstrable in one place.
+Both websites are served by the same process at `http://127.0.0.1:8000`:
+
+* **Parent site** — `/parent` (sign in, pair a child device, map, live views).
+* **Child site** — `/child` (open on the child's device; works without a parent account).
+
+The old `/companion` address still opens the Child site.
 
 ## 2. Quick start
 
@@ -40,13 +45,13 @@ cd backend
 python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
 
-Open <http://127.0.0.1:8000>.
+Open <http://127.0.0.1:8000/parent> for the Parent site, or <http://127.0.0.1:8000/child> for the Child site.
 
 There is no demo data, no seeded family and no default password. A new database is empty:
 the first person to open the site creates the guardian account on `/register` (or with
-Google, or an emailed code), then **Profile → Pair a device** gives a one-time code for a
-real phone. Until a phone is paired, every screen says so instead of showing invented
-history.
+Google, or an emailed code), then **Profile → Pair a child device** shows a **QR code**, a
+one-time code and a Child site link. Until a child device is paired, every screen
+says so instead of showing invented history.
 
 Set a real `GUARDIANX_SECRET` before the first start: the API refuses to boot while the
 placeholder from `.env.example` is in use. `GUARDIANX_DEV=1` relaxes that check for a
@@ -58,17 +63,29 @@ Three ways in, all issuing the same GuardianX session:
 
 | Method | Needs | Notes |
 | --- | --- | --- |
-| Email + password | nothing | create the first account on `/register` |
+| Email + password | `GUARDIANX_SMTP_*` or `RESEND_API_KEY` for sign-up | `/register` emails a 6-digit code and creates the account after the code is entered; each email can have one account |
 | Google | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | OAuth 2.0 + PKCE, server-side; button hidden when unset |
 | Emailed 6-digit code | `GUARDIANX_SMTP_*` or `RESEND_API_KEY` | passwordless; tab hidden when unset |
-| Password reset | `GUARDIANX_SMTP_*` or `RESEND_API_KEY` | emailed code sets a new password; link hidden when unset |
+| Password reset | `GUARDIANX_SMTP_*` or `RESEND_API_KEY` | **Forgot your password?** emails a code that sets a new password |
 
-Every screen is a real URL: `/login`, `/register`, `/dashboard`, `/usage`, `/alerts`,
-`/profile`, `/companion`. Setup and security rules: [docs/auth.md](docs/auth.md).
+Every screen is a real URL: `/login`, `/register`, `/parent`, `/dashboard`, `/usage`,
+`/alerts`, `/profile`, `/child`. Setup and security rules: [docs/auth.md](docs/auth.md).
 
-To try the device side: **Profile → Pair a device →** copy the code **→ Companion →
-enter the code → Approve & link**. Then enable *Location sharing* and press
-*Simulate movement*; the map on the Home tab updates live over the WebSocket.
+To connect a child device: on the Parent site open **Profile → Pair a child device**,
+then either scan the QR code with the child device's camera, open the shown link on it,
+or type the code at `/child`. The dialog follows the link by itself and says when the
+child device is waiting for approval. Approve on the child device, then switch on
+**Share my location** on the Child site (and allow location in the browser). The map
+on the Parent site moves as the child device reports real positions over the WebSocket.
+Screen, camera and microphone capture on the Child site is real browser capture.
+
+**Reaching the child device.** A link that says `127.0.0.1` works only on this computer,
+so the QR picture uses this machine's LAN address. The child device must be on the same
+network, and the server must listen on it: `--host 0.0.0.0`. For use over the internet,
+run `./tools/tunnel.sh` (see section 9) or set `GUARDIANX_PUBLIC_ORIGIN` to the HTTPS
+address (the included Caddy config does this).
+Browser location, camera, microphone and screen capture need HTTPS — a plain local HTTP
+link cannot turn them on, and the site says so instead of failing silently.
 
 ## 3. Architecture
 
@@ -105,7 +122,9 @@ local_date)`, `geofence_events(device_id, occurred_at DESC)`, …).
 
 **Pairing** — 60-bit one-time code, only its SHA-256 stored, 15-minute expiry,
 single use, device-side approval before any credential exists, replay rejected,
-revocation invalidates the device token immediately.
+revocation invalidates the device token immediately. The console draws the same code as
+a QR picture (`segno`, SVG data URI, no external request) and a `/companion?code=` link,
+then polls the status route until the phone joins and approves.
 
 **Location ingestion** — range validation, dedupe by event id, quality gates
 (`good` / `low_accuracy` / `stale` / `invalid`), points labelled rather than
@@ -152,12 +171,14 @@ All routes are under `/v1`. Interactive docs: `/api/docs` (OpenAPI at
 
 | Method | Endpoint | Purpose |
 | --- | --- | --- |
-| POST | `/auth/register`, `/auth/login` | account + session |
+| POST | `/auth/register`, `/auth/login` | account + session (direct register kept for API clients) |
+| POST | `/auth/register/code`, `/auth/register/confirm` | emailed verification code, then a verified account + session |
 | POST | `/auth/password/reset`, `/auth/password/reset/confirm` | emailed reset code, then a new password |
 | GET | `/auth/me` | user and families |
 | POST | `/families` | create family |
 | GET | `/families/{id}/dashboard` | devices, latest fixes, alerts |
-| POST | `/enrollment-tokens` | mint a one-time pairing code |
+| POST | `/enrollment-tokens` | mint a one-time code, QR picture and Companion link |
+| GET | `/enrollment-tokens/{id}` | follow that code: waiting / phone joined / linked / expired |
 | POST | `/devices/enroll` | redeem code (pending device) |
 | GET | `/devices/enroll/{id}` | review screen for the Companion |
 | POST | `/devices/enroll/{id}/decision` | approve → device credential / reject |
@@ -222,13 +243,14 @@ python tests/google_auth.py    # Google OAuth 2.0 + PKCE against a stub identity
 python tests/otp_auth.py       # emailed sign-in codes against a local SMTP sink
 python tests/media_grants.py   # standing access: grant, auto-approve, revoke, consent gate
 python tests/media_signal.py   # WebRTC signalling: auth, SDP/ICE relay, teardown
+python tests/live.py           # sockets, pairing QR + status, check-ins, camera-with-sound
 ```
 
 Every suite starts its own server on a free port with a fresh database, so the runs need
 no credentials and never touch your data. Pass a base URL (`python tests/smoke.py
 http://127.0.0.1:8000`) to run the same checks against a server that is already up.
 
-199 checks (67 + 37 + 37 + 35 + 23) covering sign-in, dashboard, pairing (expiry/replay/one-time), consent
+233 checks (67 + 37 + 37 + 35 + 23 + 34) covering sign-in, dashboard, pairing (QR, live status, expiry/replay/one-time), consent
 gating, location quality gates, geofence dwell (single ENTER, no duplicate while
 inside, dedupe, impossible coordinates), midnight usage splitting, policy
 versioning + acknowledgement + evaluation, notification redaction, the full media
@@ -243,6 +265,70 @@ docker compose --env-file ../.env up -d --build
 ```
 
 Then open the site and create the first guardian account. There is nothing to seed.
+
+### Run it from this laptop, reachable on the internet (HTTPS tunnel)
+
+A phone browser needs an HTTPS address for camera, microphone and screen capture.
+This laptop can serve the site and a free Cloudflare quick tunnel can give it a public
+HTTPS address, with no account, no domain and no router ports.
+
+1. Start the server:
+
+```bash
+cd backend && ../.venv/Scripts/python.exe -m uvicorn app.main:app --host 127.0.0.1 \
+  --port 8000 --proxy-headers --forwarded-allow-ips 127.0.0.1
+```
+
+`--proxy-headers` lets the server learn from the tunnel that the outside request is
+HTTPS, so the pairing link it builds starts with `https://`.
+
+2. In a second terminal, start the tunnel:
+
+```bash
+./tools/tunnel.sh
+```
+
+The script downloads `cloudflared` on the first run, checks that the server answers,
+then prints a line like `https://quiet-marble-otter.trycloudflare.com`.
+
+3. Open that address on the phone. The pairing screen and QR code use it by
+themselves: the phone link is `https://<tunnel>/companion?code=…`, which is a
+secure address, so capture works.
+
+Notes:
+
+* Keep both terminals open. The site stops when either one stops, and the address
+  changes on every start. `GUARDIANX_PUBLIC_ORIGIN=https://<tunnel>` pins the address
+  (needed for Google sign-in, which needs a fixed redirect URI).
+* A quick tunnel is for testing, with no uptime promise and a 200 in-flight request
+  limit. For something a family uses every day, run the compose stack below on an
+always-on machine, or use a named Cloudflare Tunnel with your own domain so the
+address never changes.
+* Anyone with the address reaches the sign-in page. Close registration once the
+  accounts exist: `GUARDIANX_ALLOW_REGISTRATION=0`, then restart.
+* The server reads the tunnel's forwarded protocol, so links become `https://` on
+  their own. Do not start it with `--host 0.0.0.0` when a tunnel is used; keep it on
+  `127.0.0.1` so the plain port is not exposed on your network.
+
+### Using a hosted Postgres (Supabase or similar)
+
+Paste the provider's connection string into `GUARDIANX_DATABASE_URL`. The app creates
+its tables on first start, so there is no SQL to run and nothing to seed.
+
+* Use the **pooler** host (`aws-0-<region>.pooler.supabase.com`), not
+  `db.<project-ref>.supabase.co`: the direct host has an IPv6 address only, so it
+  fails on networks without IPv6. The pooler user is `postgres.<project-ref>`.
+* Percent-encode the password (`@` becomes `%40`).
+* A plain `postgres://` URL is accepted — the driver is chosen for you — and TLS is
+  switched on automatically for any host that is not local.
+* Copy existing data from a local SQLite file once:
+  `cd backend && python tools/copy_sqlite_to_postgres.py`. Tables that already hold
+  rows are skipped, so a second run changes nothing.
+* Start from zero at any time, keeping the tables: stop the app, then run
+  `cd backend && python tools/reset_data.py --yes`. It removes every row from every
+  table in whatever database `GUARDIANX_DATABASE_URL` names, and it prints what it
+  deleted. (Stop the app first: its open requests hold the table locks.)
+  `GET /health` shows `database.ok` so a monitor notices a broken link.
 
 Caddy terminates TLS and proxies to the app; only 80/443 are published and
 PostgreSQL is never exposed. Nightly retention:
@@ -287,6 +373,14 @@ How a live view works:
 Media is also hard-capped: two minutes to approve, a maximum session duration,
 concurrency of one session per device, and an audit record for channel open/close.
 
+**Camera or screen with sound.** A session type can carry picture and sound together:
+`camera_rear_mic`, `camera_front_mic` and `screen_mic` send one stream with the camera (or
+screen) track plus the phone's own microphone, so the parent sees and hears the room. The
+viewer starts muted, because browsers block audio until a tap, and shows **Turn on sound**
+when the session has audio. A standing grant for a combined type needs both halves
+(camera *and* microphone), so a missing permission sends the request to the phone instead
+of starting a silent session.
+
 **Networks.** Direct connections work on most home/mobile networks via STUN. When
 both sides sit behind symmetric NAT or a corporate firewall, a relay is required —
 start `coturn` (`docker compose --profile turn up -d`), open 3478/udp+tcp and
@@ -315,7 +409,68 @@ behind foreground services with a persistent notification and a Stop action. See
 stored recordings of a child's surroundings are the highest-risk artifact in this
 product category.
 
-## 11. Android boundaries (deliberately not faked)
+## 11. Real-time monitoring and check-ins
+
+A parent console and a child's phone stay connected in two ways, and both fall back to
+plain REST when a socket drops:
+
+* `GET /v1/ws?token=<user token>&family_id=<id>` — the console's family socket.
+* `GET /v1/device/ws?token=<device token>` — the phone's own socket, so a command, a
+  session request or a check-in arrives at once instead of on its next poll.
+* `GET /v1/families/{id}/live` — one snapshot of the whole family: presence, battery,
+  last location, waiting sessions and open check-ins.
+* `GET /v1/families/{id}/events?since=<cursor>` — replay of the audit trail for the time
+  a socket was closed.
+* `POST /v1/devices/{id}/check-ins` and `POST /v1/device/check-ins` — the parent asks a
+  short question, the phone answers with text and, only if it chooses, one position.
+  Answering never switches on continuous location sharing.
+
+Presence means "a socket is open, or a heartbeat arrived inside
+`GUARDIANX_PRESENCE_SECONDS` (default 120)". Full protocol: [docs/realtime.md](docs/realtime.md).
+
+### Roles: which side is the parent
+
+The account that signs in to the Parent site is the **parent**. The device that redeems
+a pairing code on the Child site is the **child device** (`relationship_label` defaults
+to "Child device"). The parent asks; the child device decides. A parent cannot switch on
+location, camera, microphone or screen sharing on the child device — only its user can.
+
+### Two platforms: Parent site and Child site
+
+The two platforms of GuardianX are websites:
+
+* **Parent site** (`/parent`) watches. It creates the account or signs in, shows a
+  one-time code on **Pair a child device**, draws the child's real position on an
+  OpenStreetMap map, and requests live camera, screen or microphone views.
+* **Child site** (`/child`) runs on the monitored device in its browser. It redeems
+  that code, switches location and media sharing on or off, shares the browser's real
+  position while **Share my location** is on, and answers each live request.
+
+Both sites use the same `/v1` API. The Android apps (`android/parent`,
+`android/companion`) are optional native clients for the same protocol; see
+`android/README.md`.
+
+### Live map of the child device
+
+`POST /v1/locations` (device token, needs `location` consent) is the only source of the
+map. The Android Companion has a **Share my location** switch; while it is on, the
+foreground service reads the newest fix from the platform `LocationManager` (no Play
+Services needed) about every 20 s and sends it once. The Home tab draws those points on
+OpenStreetMap tiles, follows the newest one until you drag the map, and updates over the
+family WebSocket (with a 15 s poll when the socket is down). An upload also publishes a
+`location` event, which refreshes the live board and the geofence state machine.
+
+No location is uploaded while the switch is off, and `403` is the answer if a phone tries.
+
+### Live monitoring from the Home tab
+
+The **Live monitoring** card has one tile per option: back camera, front camera, screen and
+microphone, plus a **Live map** row that centres the map. A tile opens the request form with
+that option already selected, so the phone still takes the decision and shows the request
+on its screen. When a session is open the card also shows **Watch live** and **End session**.
+The phone must start sharing itself; the parent cannot turn the camera on.
+
+## 12. Android boundaries (deliberately not faked)
 
 This build implements the server protocol, the algorithms and the UX; it does not
 pretend to have Android capabilities a browser cannot have.
@@ -327,15 +482,15 @@ pretend to have Android capabilities a browser cannot have.
   backend only stores request state, purpose, duration and audit.
 * App blocking is a **recommendation** the Companion surfaces. Hard enforcement
   needs `DevicePolicyManager` on a device-owner managed phone.
-* A Kotlin/Compose Companion would implement this same API: `FusedLocationProvider`
-  + a foreground service for `/locations`, `UsageStatsManager` + paired events for
-  `/device/usage/events`, `NotificationListenerService` for `/device/notifications`,
-  Storage Access Framework for user-picked files, WorkManager for bounded upload
-  retries with event ids.
+* The Android Companion sends positions through the platform `LocationManager` from a
+  foreground service of type `dataSync|location`, so the map has real data. Still to
+  build on the device side: `UsageStatsManager` for `/device/usage/events`,
+  `NotificationListenerService` for `/device/notifications`, Storage Access Framework
+  for user-picked files.
 * WebRTC transport, the system file picker flow and DPC provisioning are the next
   slices; the session broker and consent model they plug into are already here.
 
-## 12. Spec phase status
+## 13. Spec phase status
 
 | Phase | Status |
 | --- | --- |
@@ -349,27 +504,30 @@ pretend to have Android capabilities a browser cannot have.
 | 7 Notification metadata, filters, redaction, retention | done |
 | 8 File transfer (SAF) | backend policy only, no picker UI |
 | 9 Screen share | WebRTC screen stream, device-approved |
-| 10 Camera/audio | WebRTC camera/microphone streams, live only (no recording) |
+| 10 Camera/audio | WebRTC camera + microphone streams (also together), live only (no recording) |
 | 11 DPC management | not implemented (capability table documented) |
 | 12 Hardening | authz, rate limits, retention, CSP, audit, export/delete, smoke suite |
 
-## 13. Layout
+## 14. Layout
 
 ```
 backend/app/{main,config,db,models,schemas,deps,security,events,api_*}.py
 backend/app/services/{geo,usage,policy,provisioning}.py
 backend/app/{seed,retention}.py
-backend/tests/{smoke,media_grants,media_signal}.py
+backend/tests/{smoke,live,media_grants,media_signal}.py
 backend/app/{media_grants,migrate}.py
+backend/tools/{reset_data,copy_sqlite_to_postgres}.py
 docs/standing-access.md
-web/{index.html,styles.css,app.js,map.js,media.js}
+docs/realtime.md
+web/{index.html,styles.css,app.js,map.js,media.js}   Parent site + Child site
 android/core/          shared API client, signalling and WebRTC session
-android/companion/     child-phone app: pairing, requests, screen/camera/mic capture
+android/parent/        GuardianX Parent: account, pairing, live map, live view
+android/companion/     GuardianX Child app: pairing, requests, location, screen/camera/mic capture
 deploy/{Dockerfile,docker-compose.yml,Caddyfile}
 .env.example
 ```
 
-## 14. Licence
+## 15. Licence
 
 Choose deliberately before publishing: Apache-2.0 for broad reuse, or AGPL-3.0 if
 modified network deployments must stay open. Add `LICENSE`, `NOTICE` and

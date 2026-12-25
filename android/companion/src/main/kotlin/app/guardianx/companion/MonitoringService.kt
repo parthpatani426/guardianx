@@ -11,6 +11,7 @@ import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import app.guardianx.core.ApiException
 import app.guardianx.core.GuardianApi
+import app.guardianx.core.LocationPointUpload
 import app.guardianx.core.MediaTypes
 import app.guardianx.core.SessionStore
 import kotlinx.coroutines.CoroutineScope
@@ -21,6 +22,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import java.time.Instant
 import java.util.TimeZone
 
 /**
@@ -35,8 +37,15 @@ class MonitoringService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private var pollJob: Job? = null
     private var heartbeatJob: Job? = null
+    private var locationJob: Job? = null
     private var lastNotificationState: String? = null
     private var lastAutoStartId: String? = null
+
+    /** Newest position already sent, so the same fix is not uploaded twice. */
+    private var lastSentFixAt = 0L
+    private var locationAllowed: Boolean? = null
+    private var consentCheckedAt = 0L
+    private val tracker by lazy { LocationTracker(this) }
 
     private var api: GuardianApi? = null
     private var apiRoot: String = ""
@@ -63,16 +72,31 @@ class MonitoringService : Service() {
         }
         startForegroundSafely("Linked to ${store.deviceLabel ?: "your family"}")
         if (pollJob == null) startLoops()
+        // Location needs the "location" foreground type, so it starts after the notification.
+        tracker.start()
         return START_STICKY
     }
 
     private fun startForegroundSafely(text: String) {
-        val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        val notification = Notifications.monitoring(this, text)
+        val base = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
         } else {
             0
         }
-        ServiceCompat.startForeground(this, Notifications.ID_MONITORING, Notifications.monitoring(this, text), type)
+        val withLocation = if (
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && tracker.hasPermission()
+        ) {
+            base or android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
+        } else {
+            base
+        }
+        try {
+            ServiceCompat.startForeground(this, Notifications.ID_MONITORING, notification, withLocation)
+        } catch (_: SecurityException) {
+            // Android may refuse the location type from the background; tracking keeps the sync type.
+            ServiceCompat.startForeground(this, Notifications.ID_MONITORING, notification, base)
+        }
         lastNotificationState = text
     }
 
@@ -88,6 +112,52 @@ class MonitoringService : Service() {
                 heartbeatOnce()
                 delay(HEARTBEAT_INTERVAL_MS)
             }
+        }
+        locationJob = scope.launch {
+            while (isActive) {
+                locationOnce()
+                delay(LOCATION_INTERVAL_MS)
+            }
+        }
+    }
+
+    /**
+     * Sends the newest position while the person holding this phone allows location
+     * sharing. The switch lives in the app; a parent cannot turn it on.
+     */
+    private suspend fun locationOnce() {
+        val store = SessionStore(this)
+        val token = store.deviceToken ?: return
+        if (!tracker.hasPermission()) return
+        if (!tracker.start()) return
+        val api = apiFor(store)
+        val now = System.currentTimeMillis()
+        if (locationAllowed == null || now - consentCheckedAt > CONSENT_INTERVAL_MS) {
+            try {
+                locationAllowed = api.deviceMe(token).consents["location"] == true
+                consentCheckedAt = now
+            } catch (_: Throwable) {
+                return
+            }
+        }
+        if (locationAllowed != true) return
+        val fix = tracker.best() ?: return
+        if (fix.time == lastSentFixAt) return
+        val point = LocationPointUpload(
+            latitude = fix.latitude,
+            longitude = fix.longitude,
+            accuracy_m = if (fix.hasAccuracy()) fix.accuracy.toDouble() else null,
+            captured_at = Instant.ofEpochMilli(fix.time).toString(),
+            event_id = "loc-${fix.time}",
+        )
+        try {
+            api.uploadLocations(token, listOf(point))
+            lastSentFixAt = fix.time
+        } catch (error: ApiException) {
+            // 403 means location sharing was switched off on this phone.
+            if (error.status == 403) locationAllowed = false
+        } catch (_: Throwable) {
+            // Best effort: the next tick retries the same fix.
         }
     }
 
@@ -158,7 +228,7 @@ class MonitoringService : Service() {
             return
         }
         if (sharing == active.id || active.id in CompanionState.stopped) return
-        if (active.type == MediaTypes.SCREEN) {
+        if (MediaTypes.isScreen(active.type)) {
             CompanionState.status.value = "Screen access approved — tap to start sharing"
             getSystemService(android.app.NotificationManager::class.java)
                 ?.notify(Notifications.ID_REQUEST, Notifications.ready(this, active))
@@ -204,6 +274,7 @@ class MonitoringService : Service() {
     }
 
     override fun onDestroy() {
+        tracker.stop()
         scope.cancel()
         super.onDestroy()
     }
@@ -212,6 +283,8 @@ class MonitoringService : Service() {
         private const val HOT_POLL_MS = 3_000L
         private const val IDLE_POLL_MS = 15_000L
         private const val HEARTBEAT_INTERVAL_MS = 60_000L
+        private const val LOCATION_INTERVAL_MS = 20_000L
+        private const val CONSENT_INTERVAL_MS = 60_000L
 
         fun start(context: Context) {
             ContextCompat.startForegroundService(context, Intent(context, MonitoringService::class.java))

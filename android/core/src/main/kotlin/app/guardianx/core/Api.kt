@@ -63,6 +63,24 @@ class GuardianApi(val baseUrl: String) {
     suspend fun dashboard(token: String, familyId: String): DashboardResponse =
         decode(request("GET", "/v1/families/$familyId/dashboard", token), DashboardResponse.serializer())
 
+    // ---------------------------------------------------------------- pairing (parent side)
+
+    /** Mint a one-time code the child phone types to join this family. */
+    suspend fun createEnrollmentToken(token: String, familyId: String): EnrollmentTokenDto =
+        decode(
+            request(
+                "POST",
+                "/v1/enrollment-tokens",
+                token,
+                encode(EnrollmentTokenRequest.serializer(), EnrollmentTokenRequest(family_id = familyId)),
+            ),
+            EnrollmentTokenDto.serializer(),
+        )
+
+    /** Follow the code: waiting / phone_joined / linked / expired / rejected. */
+    suspend fun pairingStatus(token: String, tokenId: String): PairingStatusDto =
+        decode(request("GET", "/v1/enrollment-tokens/$tokenId", token), PairingStatusDto.serializer())
+
     // ---------------------------------------------------------------- companion
 
     suspend fun enroll(
@@ -84,7 +102,8 @@ class GuardianApi(val baseUrl: String) {
                     os_version = osVersion,
                     timezone = timezone,
                     label = label,
-                    relationship_label = label,
+                    // The pairing device is always the child side of the link.
+                    relationship_label = "Child device",
                 ),
             ),
         ),
@@ -110,6 +129,19 @@ class GuardianApi(val baseUrl: String) {
 
     suspend fun sessionRequests(token: String): SessionsResponse =
         decode(request("GET", "/v1/device/session-requests", token), SessionsResponse.serializer())
+
+    /**
+     * Position fixes for the parent's live map. The server rejects the call until the
+     * person holding this phone has switched location sharing on.
+     */
+    suspend fun uploadLocations(token: String, points: List<LocationPointUpload>) {
+        request(
+            "POST",
+            "/v1/locations",
+            token,
+            encode(LocationUploadRequest.serializer(), LocationUploadRequest(points = points)),
+        )
+    }
 
     suspend fun heartbeat(token: String, batteryPct: Int?, charging: Boolean?) {
         request(
@@ -323,6 +355,30 @@ data class EnrollRequest(
 )
 
 @Serializable
+data class EnrollmentTokenRequest(val family_id: String)
+
+@Serializable
+data class EnrollmentTokenDto(
+    val id: String = "",
+    val code: String = "",
+    val connect_url: String = "",
+    val expires_at: String? = null,
+    val ttl_minutes: Int = 15,
+)
+
+@Serializable
+data class PairingDevice(val id: String = "", val label: String = "", val platform: String = "")
+
+@Serializable
+data class PairingStatusDto(
+    val id: String = "",
+    val code: String = "",
+    val status: String = "",
+    val expires_at: String? = null,
+    val device: PairingDevice? = null,
+)
+
+@Serializable
 data class EnrollResponse(
     val enrollment_id: String = "",
     val device_id: String = "",
@@ -453,6 +509,18 @@ data class RevokeGrantResponse(val ok: Boolean = false, val grant: MediaGrantDto
 
 @Serializable
 data class SessionDecisionResponse(val status: String = "", val session: MediaSessionDto? = null)
+
+@Serializable
+data class LocationPointUpload(
+    val latitude: Double,
+    val longitude: Double,
+    val accuracy_m: Double? = null,
+    val captured_at: String? = null,
+    val event_id: String? = null,
+)
+
+@Serializable
+data class LocationUploadRequest(val points: List<LocationPointUpload> = emptyList())
 
 @Serializable
 data class LocationDto(

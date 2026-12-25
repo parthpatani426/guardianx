@@ -1,10 +1,17 @@
 """Enrollment, device registry and revocation (spec 8.1)."""
 from __future__ import annotations
 
+import socket
 from datetime import timedelta
+from urllib.parse import quote, urlparse
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy.orm import Session
+
+try:  # QR pictures for the pairing screen; pinned in requirements.txt
+    import segno
+except ImportError:  # pragma: no cover - only when requirements are not installed
+    segno = None
 
 from .config import settings
 from .db import get_db
@@ -16,7 +23,7 @@ from .deps import (
     family_device,
     membership,
 )
-from .events import hub
+from .events import hub, notify_device
 from .models import (
     Device,
     DeviceLink,
@@ -36,6 +43,62 @@ from .services.provisioning import device_snapshot, ensure_defaults
 from .timeutil import iso, utcnow
 
 router = APIRouter(prefix="/v1")
+
+_LAN_HOST: str | None = None
+
+
+def _lan_host() -> str:
+    """This computer's address on the local network, or an empty string."""
+    global _LAN_HOST
+    if _LAN_HOST is None:
+        _LAN_HOST = ""
+        try:
+            probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            try:
+                probe.connect(("8.8.8.8", 53))
+                _LAN_HOST = probe.getsockname()[0]
+            finally:
+                probe.close()
+        except OSError:
+            _LAN_HOST = ""
+    return _LAN_HOST
+
+
+def connect_origin(request: Request) -> str:
+    """Where a phone should open the Companion.
+
+    A link that says `127.0.0.1` works only on this computer, so a local address is
+    swapped for the machine's LAN address. Set GUARDIANX_PUBLIC_ORIGIN when the site
+    has a real domain (or an HTTPS tunnel).
+    """
+    if settings.public_origin:
+        return settings.public_origin
+    base = str(request.base_url).rstrip("/")
+    parsed = urlparse(base)
+    if parsed.hostname in {"localhost", "127.0.0.1", "::1", "0.0.0.0"}:
+        lan = _lan_host()
+        if lan:
+            port = f":{parsed.port}" if parsed.port else ""
+            base = f"{parsed.scheme}://{lan}{port}"
+    return base
+
+
+def qr_data_uri(url: str) -> str | None:
+    if segno is None or not url:
+        return None
+    return segno.make(url, error="m").svg_data_uri(scale=6, border=2)
+
+
+def pairing_payload(row: EnrollmentToken, request: Request) -> dict:
+    """The code plus a link and a QR picture that a phone can scan."""
+    code = row.code_hint or ""
+    url = f"{connect_origin(request)}/child?code={quote(code)}"
+    return {
+        "code": code,
+        "connect_url": url,
+        "qr_svg": qr_data_uri(url),
+        "expires_at": iso(row.expires_at),
+    }
 
 
 def _mask_family(name: str) -> str:
@@ -70,10 +133,44 @@ def create_enrollment_token(
     db.commit()
     return {
         "id": row.id,
-        "code": code,
-        "expires_at": iso(row.expires_at),
+        **pairing_payload(row, request),
         "ttl_minutes": settings.enrollment_ttl_minutes,
         "note": "One-time code. The Companion must approve the link before credentials are issued.",
+    }
+
+
+@router.get("/enrollment-tokens/{token_id}")
+def pairing_status(
+    token_id: str,
+    request: Request,
+    db: Session = Depends(get_db),
+    user: User = Depends(current_user),
+):
+    """Lets the pairing screen follow the link while it happens."""
+    row = db.get(EnrollmentToken, token_id)
+    if row is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Pairing code not found")
+    membership(db, user, row.family_id)
+    device = db.get(Device, row.device_id) if row.device_id else None
+    if row.used_at is not None:
+        state = "linked"
+    elif row.rejected_at is not None:
+        state = "rejected"
+    elif row.expires_at < utcnow():
+        state = "expired"
+    elif row.device_id is not None:
+        state = "phone_joined"
+    else:
+        state = "waiting"
+    return {
+        "id": row.id,
+        **pairing_payload(row, request),
+        "status": state,
+        "device": (
+            {"id": device.id, "label": device.label, "platform": device.platform}
+            if device is not None
+            else None
+        ),
     }
 
 
@@ -111,7 +208,8 @@ def enroll(payload: EnrollmentRequest, request: Request, db: Session = Depends(g
     link = DeviceLink(
         family_id=token.family_id,
         device_id=device.id,
-        relationship_label=payload.relationship_label[:80],
+        # The phone that redeems a parent's code is always the child side of the link.
+        relationship_label=payload.relationship_label.strip()[:80] or "Child device",
         status="pending",
     )
     db.add(link)
@@ -280,5 +378,6 @@ def revoke_device(
     audit(db, device.family_id, "device.revoked", actor_user_id=user.id, device_id=device.id)
     db.commit()
     hub.publish(device.family_id, {"type": "device_revoked", "device_id": device.id})
+    notify_device(device.id, {"type": "revoked", "device_id": device.id})
     return {"ok": True, "device_id": device.id, "revoked_at": iso(now)}
 

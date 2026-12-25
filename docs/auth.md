@@ -6,7 +6,7 @@ prove you own an address, not a second identity provider.
 
 | Method | What the user does | Needs |
 | --- | --- | --- |
-| Email + password | types an address and password | nothing |
+| Email + password | types an address and password, enters the emailed 6-digit code | `GUARDIANX_SMTP_*` or `RESEND_API_KEY` |
 | Google | presses **Continue with Google** | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` |
 | Emailed code | types their address, receives 6 digits, pastes them | `GUARDIANX_SMTP_*` or `RESEND_API_KEY` |
 | Password reset | types their address, receives 6 digits, sets a new password | `GUARDIANX_SMTP_*` or `RESEND_API_KEY` |
@@ -27,9 +27,35 @@ in `web/app.js`:
 | `/usage` | screen time, app detail, trends |
 | `/alerts` | place alerts, live sessions, audit |
 | `/profile` | account, devices, pairing, data controls |
-| `/companion` | this browser acting as the monitored device |
+| `/child` | Child site: this browser acting as the monitored device (`/companion` is an alias) |
 
 `/` sends a signed-in visitor to `/dashboard` and everyone else to `/login`.
+
+## Creating an account
+
+On `/register` the password form takes the name, a unique email address, the password,
+the family name and the consent confirmation. The account is created only after the
+email address is proven:
+
+1. `POST /v1/auth/register/code` with `{"email": "..."}`. The address must be valid and
+   not used by another account (`409` "That email already has an account"). A 6-digit
+   code is emailed with the same rules as the other codes: 10 minutes, 5 tries,
+   30-second resend cooldown, one live code per address and purpose.
+2. `POST /v1/auth/register/confirm` with `email`, `code`, `password`, `display_name` and
+   `family_name`. A wrong or expired code creates nothing (`401` / `410`). On success it
+   returns the same session payload as a login, with `email_verified: true`, one new
+   family, and audit events `auth.register` (provider `email_verified`).
+
+The code is stored with `purpose = "register"`, so a sign-in code cannot confirm a
+registration and a register code cannot reset a password.
+
+`POST /v1/auth/register` stays available for existing API clients. It creates the
+account directly from `email` + `password` (still unique per address); the website
+does not use it.
+
+With no mail transport configured, step 1 answers `503` and says what to set
+(`GUARDIANX_SMTP_*` or `RESEND_API_KEY`). With `GUARDIANX_OTP_DEV_LOG=1` the page shows
+the code instead of sending it.
 
 ## Google Sign-In
 
@@ -131,8 +157,21 @@ new password. A successful reset signs the person in with the new password.
 * The same lifetime, wrong-try limit and resend cooldown apply, with 8 reset requests per
   15 minutes per IP.
 * A successful reset writes `auth.password_reset` to the family audit trail.
-* The link is hidden when no mail transport is configured. Without email, sign in with
-  Google or an emailed sign-in code instead.
+* **Forgot your password?** is shown on the login page. With no mail transport
+  configured the request answers `503` with the setup hint, and no code is created.
+
+## Changing your sign-in details
+
+**Profile → Sign-in details** on the console (or `PATCH /v1/auth/me` with
+`current_password`, `display_name` and/or `email`) changes the name and the sign-in
+address. The current password is always required, so a stolen session token cannot lock
+the owner out.
+
+* The new address must be valid and unused by another account (`422` / `409`).
+* A changed address starts unverified: `email_verified_at` is cleared, and the profile
+  says so. Sign in once with an email code to prove the address.
+* The change writes `auth.profile_updated` to the family audit trail, with the field
+  names that changed.
 
 ## Troubleshooting
 

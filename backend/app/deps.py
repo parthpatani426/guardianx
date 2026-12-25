@@ -43,9 +43,11 @@ def current_user(
     return user
 
 
-def current_device(
-    token: str | None = Depends(bearer), db: Session = Depends(get_db)
-) -> Device:
+def resolve_device(db: Session, token: str | None) -> Device:
+    """Turn a raw device token into its device, and mark it as just seen.
+
+    Shared by the HTTP dependency and the device websocket, so both use one rule.
+    """
     if not token:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Device credentials required")
     record = (
@@ -62,6 +64,12 @@ def current_device(
     device.last_seen_at = utcnow()
     db.commit()
     return device
+
+
+def current_device(
+    token: str | None = Depends(bearer), db: Session = Depends(get_db)
+) -> Device:
+    return resolve_device(db, token)
 
 
 @dataclass

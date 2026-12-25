@@ -43,6 +43,8 @@ def start_app(env_extra: dict | None = None) -> tuple[subprocess.Popen, str, Pat
     db_path = temp_db()
     env = {
         **os.environ,
+        # Blank wins over backend/.env: a suite must never write to the real database.
+        "GUARDIANX_DATABASE_URL": "",
         "GUARDIANX_DB_PATH": str(db_path),
         "GUARDIANX_SECRET": f"test-secret-{uuid.uuid4().hex}",
         "GUARDIANX_ALLOW_REGISTRATION": "1",

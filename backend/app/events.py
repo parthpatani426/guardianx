@@ -49,3 +49,18 @@ class Hub:
 
 
 hub = Hub()
+# The same fan-out, keyed by device id, so a phone learns about a request at once
+# instead of waiting for its next poll.
+device_hub = Hub()
+
+
+def notify_device(device_id: str, message: dict) -> None:
+    """Send one event to the phone's open socket. No socket means the phone polls."""
+    if not device_id or device_hub.loop is None:
+        return
+    try:
+        asyncio.run_coroutine_threadsafe(
+            device_hub._broadcast(device_id, message), device_hub.loop
+        )
+    except RuntimeError:
+        log.debug("event loop closed; dropping device event")

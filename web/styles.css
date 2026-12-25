@@ -30,6 +30,14 @@
   box-sizing: border-box;
 }
 
+/* Every icon is an inline SVG with no size of its own. Give them all a default,
+   so a stray icon can never stretch a row; component rules below override it. */
+svg {
+  width: 18px;
+  height: 18px;
+  flex: none;
+}
+
 html,
 body {
   margin: 0;
@@ -570,6 +578,57 @@ a {
   background: #e9e4e0;
   box-shadow: var(--shadow-sm);
   isolation: isolate;
+  cursor: grab;
+  touch-action: none;
+}
+
+.map--dragging {
+  cursor: grabbing;
+}
+
+.map-wrap {
+  position: relative;
+}
+
+/* Live badge over the map: is the child's phone reporting right now? */
+.map__live {
+  position: absolute;
+  left: 12px;
+  top: 12px;
+  z-index: 4;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: calc(100% - 70px);
+  padding: 5px 10px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.94);
+  box-shadow: var(--shadow-sm);
+  font-size: 10.5px;
+  color: var(--ink-2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.map__live strong {
+  font-weight: 700;
+  color: var(--ink-1);
+}
+
+.map__empty {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  z-index: 3;
+  transform: translate(-50%, -50%);
+  padding: 10px 14px;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.94);
+  box-shadow: var(--shadow-sm);
+  font-size: 11.5px;
+  color: var(--ink-2);
+  text-align: center;
 }
 
 .map__tiles,
@@ -1424,6 +1483,12 @@ a {
   background: rgba(255, 255, 255, 0.94);
 }
 
+/* On the dark card a primary button keeps a dark label, so it stays readable. */
+.session-card .btn--primary {
+  color: var(--navy-700);
+  background: #fff;
+}
+
 /* ---------------------------------------------------------------- live view */
 .live-view {
   display: grid;
@@ -1486,6 +1551,132 @@ a {
   font-size: 11px;
   line-height: 1.6;
   color: var(--muted);
+}
+
+/* Sound-only sessions have no picture, so show a labelled panel instead. */
+.live-view__frame--audio video {
+  opacity: 0;
+}
+
+.live-view__audio {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-content: center;
+  gap: 6px;
+  text-align: center;
+  color: #fff;
+  font-size: 12px;
+}
+
+.live-view__audio svg {
+  width: 34px;
+  height: 34px;
+  margin: 0 auto;
+  opacity: 0.85;
+}
+
+.live-view__audio strong {
+  font-size: 15px;
+}
+
+.live-view__audio span {
+  color: rgba(255, 255, 255, 0.7);
+  font-size: 11px;
+}
+
+/* ---------------------------------------------------------- live monitoring */
+.monitor-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.monitor-tile,
+.monitor-map {
+  display: grid;
+  gap: 2px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: #fff;
+  text-align: left;
+  cursor: pointer;
+  font: inherit;
+  color: var(--ink);
+}
+
+.monitor-tile:hover,
+.monitor-map:hover {
+  border-color: var(--navy-200, #c9d3ee);
+}
+
+.monitor-tile:disabled,
+.monitor-map:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.monitor-tile__icon {
+  display: inline-flex;
+  width: 30px;
+  height: 30px;
+  align-items: center;
+  justify-content: center;
+  border-radius: 10px;
+  background: rgba(22, 48, 143, 0.08);
+  color: var(--navy);
+}
+
+.monitor-tile__icon svg {
+  width: 17px;
+  height: 17px;
+}
+
+.monitor-tile__label {
+  font-size: 12.5px;
+  font-weight: 700;
+}
+
+.monitor-tile__note {
+  font-size: 10.5px;
+  color: var(--muted);
+}
+
+.monitor-tile--primary {
+  background: var(--navy);
+  border-color: var(--navy);
+  color: #fff;
+}
+
+.monitor-tile--primary .monitor-tile__icon {
+  background: rgba(255, 255, 255, 0.16);
+  color: #fff;
+}
+
+.monitor-tile--primary .monitor-tile__note {
+  color: rgba(255, 255, 255, 0.72);
+}
+
+.monitor-map {
+  grid-template-columns: auto 1fr;
+  grid-template-areas: "icon label" "icon note";
+  align-items: center;
+  column-gap: 10px;
+  margin-top: 8px;
+  width: 100%;
+}
+
+.monitor-map .monitor-tile__icon {
+  grid-area: icon;
+}
+
+.monitor-map .monitor-tile__label {
+  grid-area: label;
+}
+
+.monitor-map .monitor-tile__note {
+  grid-area: note;
 }
 
 .share-preview {
@@ -1551,6 +1742,41 @@ a {
   font-family: ui-monospace, "SFMono-Regular", Menlo, monospace;
   letter-spacing: 0.08em;
   text-transform: uppercase;
+}
+
+.input-wrap {
+  position: relative;
+}
+
+.input-wrap .input {
+  padding-right: 48px;
+}
+
+.input-toggle {
+  position: absolute;
+  right: 5px;
+  top: 50%;
+  transform: translateY(-50%);
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border: 0;
+  border-radius: 11px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.input-toggle:hover,
+.input-toggle:focus-visible {
+  color: var(--navy);
+  background: rgba(22, 48, 143, 0.07);
+}
+
+.input-toggle svg {
+  width: 18px;
+  height: 18px;
 }
 
 select.input {
@@ -1983,6 +2209,72 @@ select.input {
   clip: rect(0 0 0 0);
   white-space: nowrap;
   border: 0;
+}
+
+/* Pairing: the QR picture, the live link and the status line. */
+.pair-link {
+  display: grid;
+  gap: 4px;
+  margin-top: 12px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  font-size: 11.5px;
+  word-break: break-all;
+}
+
+.pair-link__label {
+  font-size: 10.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+}
+
+.pair-link a {
+  color: var(--navy);
+  font-weight: 600;
+}
+.pair-qr {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding: 16px;
+  border-radius: 16px;
+  background: #fff;
+  text-align: center;
+}
+
+.pair-qr img {
+  width: 216px;
+  height: 216px;
+  border-radius: 8px;
+  background: #fff;
+}
+
+.pair-qr__code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 18px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+}
+
+.pair-status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 12px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--surface-2, #f3efe9);
+  font-size: 13px;
+  line-height: 1.35;
+}
+
+.pair-status svg {
+  flex: none;
 }
 
 @media (prefers-reduced-motion: reduce) {

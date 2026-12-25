@@ -495,28 +495,32 @@ def session_decision(
         session.approval_expires_at = None
         action, result = "session.approved", "active"
         if payload.remember_hours > 0:
-            # "Approve and stop asking": a bounded standing grant for this capability.
+            # "Approve and stop asking": a bounded standing grant for each capability
+            # this session uses, so camera-with-sound stores both halves.
             try:
-                from .media_grants import capability_for, upsert_grant
+                from .media_grants import capabilities_for, upsert_grant
 
-                grant = upsert_grant(
-                    db,
-                    device,
-                    capability_for(session.type),
-                    payload.remember_hours,
-                    session.max_duration_s,
-                )
+                first_grant = None
+                for capability in capabilities_for(session.type):
+                    grant = upsert_grant(
+                        db,
+                        device,
+                        capability,
+                        payload.remember_hours,
+                        session.max_duration_s,
+                    )
+                    first_grant = first_grant or grant
+                    audit(
+                        db,
+                        device.family_id,
+                        "media.grant.created",
+                        device_id=device.id,
+                        capability=grant.capability,
+                        hours=payload.remember_hours,
+                        session_id=session.id,
+                    )
                 session.auto_approved = False
-                session.grant_id = grant.id
-                audit(
-                    db,
-                    device.family_id,
-                    "media.grant.created",
-                    device_id=device.id,
-                    capability=grant.capability,
-                    hours=payload.remember_hours,
-                    session_id=session.id,
-                )
+                session.grant_id = first_grant.id if first_grant else None
             except HTTPException:
                 # Consent was withdrawn between the request and the decision: the
                 # session itself still stands, the standing grant is simply not made.

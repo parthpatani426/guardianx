@@ -1,6 +1,5 @@
 package app.guardianx.parent
 
-import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -14,6 +13,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -35,13 +35,18 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import app.guardianx.core.ApiException
 import app.guardianx.core.DeviceDto
+import app.guardianx.core.EnrollmentTokenDto
 import app.guardianx.core.FamilyChannel
 import app.guardianx.core.GuardianApi
+import app.guardianx.core.LocationDto
+import app.guardianx.core.LoginResponse
 import app.guardianx.core.MediaSessionDto
 import app.guardianx.core.MediaTypes
 import app.guardianx.core.SessionStore
@@ -51,12 +56,17 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.time.Duration
+import java.time.Instant
+import kotlin.math.roundToInt
 
 /**
- * The parent console: devices, live-view requests and the entry point to watching.
+ * The parent platform: this app is the one that watches.
  *
- * The parent can only *ask*. Every session stays WAITING_FOR_DEVICE until the person
- * holding the phone approves it on their screen.
+ * It creates the account, pairs the child phone with a one-time code, shows the child's
+ * real position on a map and asks for live camera, screen or microphone views. The
+ * parent can only *ask*: every live session stays WAITING_FOR_DEVICE until the person
+ * holding the child phone approves it on their screen.
  */
 class MainActivity : ComponentActivity() {
 
@@ -66,6 +76,9 @@ class MainActivity : ComponentActivity() {
     private var baseUrl by mutableStateOf(SessionStore.DEFAULT_BASE_URL)
     private var email by mutableStateOf("")
     private var password by mutableStateOf("")
+    private var displayName by mutableStateOf("")
+    private var newFamilyName by mutableStateOf("")
+    private var registering by mutableStateOf(false)
     private var signedIn by mutableStateOf(false)
     private var busy by mutableStateOf(false)
     private var message by mutableStateOf<String?>(null)
@@ -73,6 +86,10 @@ class MainActivity : ComponentActivity() {
     private var devices by mutableStateOf<List<DeviceDto>>(emptyList())
     private var sessions by mutableStateOf<List<MediaSessionDto>>(emptyList())
     private var requestFor by mutableStateOf<DeviceDto?>(null)
+    private var pairing by mutableStateOf<EnrollmentTokenDto?>(null)
+    private var pairingStatus by mutableStateOf("waiting")
+    private var pairingMessage by mutableStateOf<String?>(null)
+    private var pairingBusy by mutableStateOf(false)
     private var refreshing = false
     private var channel: FamilyChannel? = null
 
@@ -110,12 +127,25 @@ class MainActivity : ComponentActivity() {
         ) {
             Text("GuardianX Parent", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
             Text(
-                "Sign in with the account that owns the family. Live views always need the other phone's approval.",
+                "This app is the parent side. Sign in, pair your child's phone and watch it from here. " +
+                    "Live views always need the child phone's approval.",
                 style = MaterialTheme.typography.bodySmall,
             )
             message?.let { Text(it, color = MaterialTheme.colorScheme.secondary) }
             Card {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(
+                            selected = !registering,
+                            onClick = { registering = false },
+                            label = { Text("Sign in") },
+                        )
+                        FilterChip(
+                            selected = registering,
+                            onClick = { registering = true },
+                            label = { Text("Create account") },
+                        )
+                    }
                     OutlinedTextField(
                         value = baseUrl,
                         onValueChange = { baseUrl = it },
@@ -123,11 +153,28 @@ class MainActivity : ComponentActivity() {
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
+                    if (registering) {
+                        OutlinedTextField(
+                            value = displayName,
+                            onValueChange = { displayName = it },
+                            label = { Text("Your name") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        OutlinedTextField(
+                            value = newFamilyName,
+                            onValueChange = { newFamilyName = it },
+                            label = { Text("Family name") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
                     OutlinedTextField(
                         value = email,
                         onValueChange = { email = it },
                         label = { Text("Email") },
                         singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
                         modifier = Modifier.fillMaxWidth(),
                     )
                     OutlinedTextField(
@@ -138,8 +185,20 @@ class MainActivity : ComponentActivity() {
                         visualTransformation = PasswordVisualTransformation(),
                         modifier = Modifier.fillMaxWidth(),
                     )
-                    Button(onClick = { signIn() }, enabled = !busy && email.isNotBlank() && password.isNotBlank()) {
-                        Text(if (busy) "Signing in…" else "Sign in")
+                    val canSubmit = !busy && email.isNotBlank() && password.isNotBlank() &&
+                        (!registering || newFamilyName.isNotBlank())
+                    Button(
+                        onClick = { if (registering) register() else signIn() },
+                        enabled = canSubmit,
+                    ) {
+                        Text(
+                            when {
+                                busy && registering -> "Creating account…"
+                                busy -> "Signing in…"
+                                registering -> "Create account"
+                                else -> "Sign in"
+                            },
+                        )
                     }
                 }
             }
@@ -153,27 +212,53 @@ class MainActivity : ComponentActivity() {
         scope.launch {
             try {
                 val api = GuardianApi(store.baseUrl)
-                val response = api.login(email.trim(), password)
-                val family = response.families.firstOrNull()
-                if (family == null) {
-                    message = "This account is not part of a family yet."
-                } else {
-                    store.userToken = response.token
-                    store.userEmail = response.user.email
-                    store.familyId = family.id
-                    store.familyName = family.name
-                    familyName = family.name
-                    password = ""
-                    signedIn = true
-                    refresh()
-                    startEvents()
-                }
+                accepted(api.login(email.trim(), password))
             } catch (error: Throwable) {
                 message = error.message ?: "Could not sign in"
             } finally {
                 busy = false
             }
         }
+    }
+
+    private fun register() {
+        busy = true
+        message = null
+        store.baseUrl = baseUrl
+        scope.launch {
+            try {
+                val api = GuardianApi(store.baseUrl)
+                accepted(
+                    api.register(
+                        email = email.trim(),
+                        password = password,
+                        displayName = displayName.trim(),
+                        familyName = newFamilyName.trim(),
+                    ),
+                )
+            } catch (error: Throwable) {
+                message = error.message ?: "Could not create the account"
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    private fun accepted(response: LoginResponse) {
+        val family = response.families.firstOrNull()
+        if (family == null) {
+            message = "This account is not part of a family yet."
+            return
+        }
+        store.userToken = response.token
+        store.userEmail = response.user.email
+        store.familyId = family.id
+        store.familyName = family.name
+        familyName = family.name
+        password = ""
+        signedIn = true
+        refresh()
+        startEvents()
     }
 
     // ---------------------------------------------------------------- dashboard
@@ -204,10 +289,16 @@ class MainActivity : ComponentActivity() {
                 TextButton(onClick = { signOut() }) { Text("Sign out") }
             }
             message?.let { Text(it, color = MaterialTheme.colorScheme.secondary) }
+            Button(onClick = { startPairing() }, enabled = !pairingBusy) {
+                Text(if (pairingBusy) "Creating a code…" else "Pair a child device")
+            }
             HorizontalDivider()
 
             if (devices.isEmpty()) {
-                Text("No devices are linked yet. Install GuardianX Companion on the other phone and pair it with a code from the web console.")
+                Text(
+                    "No child device is linked yet. Tap Pair a child device, then type that code in the " +
+                        "GuardianX Child app on your child's phone.",
+                )
             } else {
                 devices.forEach { device -> DeviceCard(device) }
             }
@@ -219,14 +310,16 @@ class MainActivity : ComponentActivity() {
         }
 
         requestFor?.let { device -> RequestDialog(device) }
+        pairing?.let { token -> PairDialog(token) }
     }
 
     @Composable
     private fun DeviceCard(device: DeviceDto) {
         val open = sessions.firstOrNull { it.device_id == device.id && it.isOpen }
+        val location = device.latest_location
         Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(device.label.ifBlank { "Device" }, fontWeight = FontWeight.Bold)
+                Text(device.label.ifBlank { "Child device" }, fontWeight = FontWeight.Bold)
                 Text(
                     buildString {
                         append(device.model.ifBlank { "Android" })
@@ -236,6 +329,27 @@ class MainActivity : ComponentActivity() {
                     },
                     style = MaterialTheme.typography.bodySmall,
                 )
+                if (location != null) {
+                    ChildMap(
+                        lat = location.lat,
+                        lon = location.lon,
+                        accuracyM = location.accuracy_m,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(220.dp),
+                    )
+                    Text(locationLine(location), style = MaterialTheme.typography.bodySmall)
+                } else {
+                    Text(
+                        if (device.consents["location"] != true) {
+                            "Location sharing is off. Turn on Share my location on the child phone."
+                        } else {
+                            "No position has arrived yet."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.secondary,
+                    )
+                }
                 if (!device.consents["camera"].orDefaultFalse() && !device.consents["screen"].orDefaultFalse()) {
                     Text(
                         "This phone has not enabled screen or camera sharing yet.",
@@ -246,7 +360,7 @@ class MainActivity : ComponentActivity() {
                 when {
                     open == null -> Button(onClick = { requestFor = device }) { Text("Request live view") }
                     open.status == "WAITING_FOR_DEVICE" -> {
-                        Text("Waiting for ${device.label.ifBlank { "the device" }} to approve…")
+                        Text("Waiting for ${device.label.ifBlank { "the child phone" }} to approve…")
                         OutlinedButton(onClick = { cancel(open.id) }) { Text("Cancel request") }
                     }
                     open.status == "ACTIVE" -> {
@@ -271,7 +385,7 @@ class MainActivity : ComponentActivity() {
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        "${device.label.ifBlank { "The device" }} has to approve this on its screen. " +
+                        "${device.label.ifBlank { "The child phone" }} has to approve this on its screen. " +
                             "Android shows a capture notification while it runs, and the phone can stop it at any moment.",
                         style = MaterialTheme.typography.bodySmall,
                     )
@@ -309,6 +423,102 @@ class MainActivity : ComponentActivity() {
                 TextButton(onClick = { create(device, type, minutes, purpose) }) { Text("Send request") }
             },
             dismissButton = { TextButton(onClick = { requestFor = null }) { Text("Cancel") } },
+        )
+    }
+
+    // ---------------------------------------------------------------- pairing
+
+    private fun startPairing() {
+        val token = store.userToken ?: return
+        val familyId = store.familyId ?: return
+        pairingBusy = true
+        message = null
+        scope.launch {
+            try {
+                val created = GuardianApi(store.baseUrl).createEnrollmentToken(token, familyId)
+                pairing = created
+                pairingStatus = "waiting"
+                pairingMessage = null
+            } catch (error: Throwable) {
+                message = error.message ?: "Could not create a pairing code"
+            } finally {
+                pairingBusy = false
+            }
+        }
+    }
+
+    @Composable
+    private fun PairDialog(token: EnrollmentTokenDto) {
+        // Follow the code while the child phone types it and approves the link.
+        LaunchedEffect(token.id) {
+            val userToken = store.userToken ?: return@LaunchedEffect
+            while (pairing?.id == token.id) {
+                delay(2_000)
+                try {
+                    val status = GuardianApi(store.baseUrl).pairingStatus(userToken, token.id)
+                    pairingStatus = status.status
+                    when (status.status) {
+                        "linked" -> {
+                            pairing = null
+                            message = "Child device linked."
+                            refresh()
+                            return@LaunchedEffect
+                        }
+                        "expired", "rejected" -> {
+                            pairingMessage = if (status.status == "expired") {
+                                "This code expired. Create a new one."
+                            } else {
+                                "The child phone declined this code."
+                            }
+                            return@LaunchedEffect
+                        }
+                    }
+                } catch (error: Throwable) {
+                    pairingMessage = error.message
+                }
+            }
+        }
+
+        AlertDialog(
+            onDismissRequest = { pairing = null },
+            title = { Text("Pair a child device") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Open the GuardianX Child app on your child's phone. Tap Continue, type this code, " +
+                            "then tap Approve link.",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    Text(
+                        token.code,
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Text(
+                        when (pairingStatus) {
+                            "phone_joined" -> "The child phone found the code — waiting for it to approve the link."
+                            "linked" -> "Linked."
+                            "expired" -> "This code expired."
+                            "rejected" -> "The child phone declined the link."
+                            else -> "Waiting for the child phone…"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.secondary,
+                    )
+                    pairingMessage?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                    Text(
+                        "The code works once and expires in ${token.ttl_minutes} minutes.",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { pairing = null }) { Text("Done") }
+            },
+            dismissButton = {
+                TextButton(onClick = { startPairing() }, enabled = !pairingBusy) { Text("New code") }
+            },
         )
     }
 
@@ -412,7 +622,7 @@ class MainActivity : ComponentActivity() {
 
     private fun openLive(session: MediaSessionDto) {
         startActivity(
-            Intent(this, LiveViewActivity::class.java)
+            android.content.Intent(this, LiveViewActivity::class.java)
                 .putExtra(LiveViewActivity.EXTRA_SESSION_ID, session.id)
                 .putExtra(LiveViewActivity.EXTRA_TYPE, session.type)
                 .putExtra(LiveViewActivity.EXTRA_LABEL, session.device_label ?: "Device"),
@@ -426,7 +636,27 @@ class MainActivity : ComponentActivity() {
         signedIn = false
         devices = emptyList()
         sessions = emptyList()
+        pairing = null
     }
 
     private fun Boolean?.orDefaultFalse(): Boolean = this == true
+}
+
+/** "Last position 2 min ago · ±12 m" from the real fix the child phone reported. */
+private fun locationLine(location: LocationDto): String {
+    val seconds = location.captured_at?.let { stamp ->
+        runCatching { Duration.between(Instant.parse(stamp), Instant.now()).seconds }.getOrNull()
+    }
+    return buildString {
+        append("Last position")
+        if (seconds != null) append(" ").append(ago(seconds))
+        location.accuracy_m?.let { append(" · ±").append(it.roundToInt()).append(" m") }
+    }
+}
+
+private fun ago(seconds: Long): String = when {
+    seconds < 60 -> "just now"
+    seconds < 3600 -> "${seconds / 60} min ago"
+    seconds < 86_400 -> "${seconds / 3600} h ago"
+    else -> "${seconds / 86_400} d ago"
 }

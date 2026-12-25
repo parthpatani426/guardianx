@@ -37,7 +37,10 @@ ADDED_INDEXES: Mapping[str, str] = {
 def apply(engine: Engine) -> list[str]:
     inspector = inspect(engine)
     tables = set(inspector.get_table_names())
-    false_literal = "0" if engine.dialect.name == "sqlite" else "false"
+    is_sqlite = engine.dialect.name == "sqlite"
+    false_literal = "0" if is_sqlite else "false"
+    # SQLite has DATETIME, Postgres has TIMESTAMP. The templates above use the former.
+    datetime_type = "DATETIME" if is_sqlite else "TIMESTAMP"
     added: list[str] = []
     with engine.begin() as connection:
         for table, columns in ADDED_COLUMNS.items():
@@ -49,7 +52,7 @@ def apply(engine: Engine) -> list[str]:
                     continue
                 statement = f"ALTER TABLE {table} ADD COLUMN {name} " + ddl.format(
                     false=false_literal
-                )
+                ).replace("DATETIME", datetime_type)
                 connection.execute(text(statement))
                 added.append(f"{table}.{name}")
     if added:

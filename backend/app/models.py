@@ -362,6 +362,31 @@ class DeviceCommand(Base):
     applied_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
 
+class CheckIn(Base):
+    """A parent asks the child's phone where it is; the phone answers from its side.
+
+    The answer may include the coordinates the phone chose to share. These are kept on
+    the check-in only, so answering never turns on continuous location sharing.
+    """
+    __tablename__ = "check_ins"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    family_id: Mapped[str] = mapped_column(ForeignKey("families.id"), index=True)
+    device_id: Mapped[str] = mapped_column(ForeignKey("devices.id"), index=True)
+    requested_by: Mapped[str | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    prompt: Mapped[str] = mapped_column(String(240), default="")
+    status: Mapped[str] = mapped_column(String(16), default="open")
+    message: Mapped[str] = mapped_column(Text, default="")
+    latitude: Mapped[float | None] = mapped_column(Float, nullable=True)
+    longitude: Mapped[float | None] = mapped_column(Float, nullable=True)
+    accuracy_m: Mapped[float | None] = mapped_column(Float, nullable=True)
+    requested_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    answered_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+
+Index("ix_check_ins_device_time", CheckIn.device_id, CheckIn.requested_at.desc())
+
+
 class AuditEvent(Base):
     __tablename__ = "audit_events"
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)

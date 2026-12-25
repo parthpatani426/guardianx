@@ -29,7 +29,7 @@ object Notifications {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
         manager.createNotificationChannel(
-            NotificationChannel(CHANNEL_LINK, "Companion link", NotificationManager.IMPORTANCE_LOW).apply {
+            NotificationChannel(CHANNEL_LINK, "Child link", NotificationManager.IMPORTANCE_LOW).apply {
                 description = "Keeps the device reachable for family requests."
                 setShowBadge(false)
             },
@@ -50,7 +50,7 @@ object Notifications {
 
     fun monitoring(context: Context, text: String): Notification =
         NotificationCompat.Builder(context, CHANNEL_LINK)
-            .setContentTitle("GuardianX Companion")
+            .setContentTitle("GuardianX Child")
             .setContentText(text)
             .setSmallIcon(android.R.drawable.stat_sys_download_done)
             .setOngoing(true)

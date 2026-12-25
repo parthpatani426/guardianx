@@ -17,6 +17,8 @@ backend/server.log
 # local archives and tool folders
 GuardianX_Source_Code.zip
 .cloud-attachments/
+tools/cloudflared.exe
+tools/cloudflared
 
 # android
 android/.gradle/

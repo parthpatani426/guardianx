@@ -58,6 +58,25 @@ def send_login_code(to: str, code: str, minutes: int) -> None:
     _deliver(to, subject, text, html, code, "sign-in")
 
 
+def send_register_code(to: str, code: str, minutes: int) -> None:
+    """Deliver a code that proves the address before a new account is created."""
+    subject = f"{code} is your GuardianX verification code"
+    text = (
+        f"Your GuardianX verification code is {code}.\n\n"
+        f"Enter it to finish creating your account. It works once and expires in {minutes} minutes.\n"
+        "If you did not try to create an account, ignore this message — no account was made.\n"
+    )
+    html = (
+        "<div style=\"font-family:system-ui,-apple-system,Segoe UI,sans-serif;padding:24px\">"
+        "<p style=\"margin:0 0 8px;color:#5b6270\">Verify your email to finish your GuardianX account</p>"
+        f"<p style=\"margin:0 0 16px;font-size:30px;font-weight:700;letter-spacing:6px\">{code}</p>"
+        f"<p style=\"margin:0;color:#5b6270\">Works once. Expires in {minutes} minutes. "
+        "If you did not try to create an account, no account was made.</p>"
+        "</div>"
+    )
+    _deliver(to, subject, text, html, code, "verification")
+
+
 def send_reset_code(to: str, code: str, minutes: int) -> None:
     """Deliver a password-reset code. Only sent to an address that has an account."""
     subject = f"{code} is your GuardianX password reset code"

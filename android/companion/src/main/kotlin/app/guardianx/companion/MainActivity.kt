@@ -73,6 +73,7 @@ class MainActivity : ComponentActivity() {
     private var busy by mutableStateOf(false)
     private var pendingShare by mutableStateOf<Pair<String, String>?>(null)
     private var grants by mutableStateOf<Map<String, MediaGrantDto>>(emptyMap())
+    private var pendingLocationConsent by mutableStateOf(false)
 
     private val projectionLauncher =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
@@ -101,6 +102,19 @@ class MainActivity : ComponentActivity() {
     private val notificationPermission =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
 
+    /** Android location permission comes first; only then does the phone report a position. */
+    private val locationPermissions =
+        registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { granted ->
+            if (!pendingLocationConsent) return@registerForActivityResult
+            pendingLocationConsent = false
+            if (granted.values.any { it }) {
+                setConsent("location", true)
+                MonitoringService.start(this)
+            } else {
+                message = "Android did not allow location, so the live map stays off."
+            }
+        }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         store = SessionStore(this)
@@ -128,7 +142,7 @@ class MainActivity : ComponentActivity() {
                             .padding(20.dp),
                         verticalArrangement = Arrangement.spacedBy(14.dp),
                     ) {
-                        Text("GuardianX Companion", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                        Text("GuardianX Child", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
                         Text(
                             if (linked) "Linked as $deviceLabel" else "Pair this phone with your family",
                             style = MaterialTheme.typography.bodyMedium,
@@ -172,7 +186,7 @@ class MainActivity : ComponentActivity() {
                         modifier = Modifier.fillMaxWidth(),
                     )
                     Text(
-                        "Ask the parent for a one-time code in Profile → Pair a device.",
+                        "Ask the parent for a one-time code from the GuardianX Parent app.",
                         style = MaterialTheme.typography.bodySmall,
                     )
                     Button(onClick = { enroll() }, enabled = !busy && code.isNotBlank()) {
@@ -261,7 +275,7 @@ class MainActivity : ComponentActivity() {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(status, style = MaterialTheme.typography.titleMedium)
                 if (!stillLinked) {
-                    Text("A parent unlinked this device.", color = MaterialTheme.colorScheme.secondary)
+                    Text("The parent app removed this device from the family.", color = MaterialTheme.colorScheme.secondary)
                 }
                 CompanionState.lastError.collectAsStateWithLifecycle().value?.let {
                     Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondary)
@@ -286,8 +300,9 @@ class MainActivity : ComponentActivity() {
 
     @Composable
     private fun RequestCard(session: MediaSessionDto) {
-        val category = MediaTypes.consentCategory(session.type)
-        val allowed = consents[category] == true
+        // A camera-or-screen-with-sound session needs two switches on.
+        val categories = MediaTypes.consentCategories(session.type)
+        val allowed = MediaTypes.allowed(session.type, consents)
         Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("${MediaTypes.label(session.type)} request", fontWeight = FontWeight.Bold)
@@ -302,7 +317,7 @@ class MainActivity : ComponentActivity() {
                 )
                 if (!allowed) {
                     Text(
-                        "Turn on ${category} sharing below before approving.",
+                        "Turn on ${categories.joinToString(" and ")} sharing below before approving.",
                         color = MaterialTheme.colorScheme.secondary,
                         style = MaterialTheme.typography.bodySmall,
                     )
@@ -328,8 +343,8 @@ class MainActivity : ComponentActivity() {
 
     @Composable
     private fun ActiveCard(session: MediaSessionDto, sharingId: String?) {
-        val category = MediaTypes.consentCategory(session.type)
-        val allowed = consents[category] == true
+        val categories = MediaTypes.consentCategories(session.type)
+        val allowed = MediaTypes.allowed(session.type, consents)
         val isSharing = sharingId == session.id
         Card {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -346,7 +361,7 @@ class MainActivity : ComponentActivity() {
                     }
                     if (!allowed) {
                         Text(
-                            "Turn on ${category} sharing below first.",
+                            "Turn on ${categories.joinToString(" and ")} sharing below first.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.secondary,
                         )
@@ -359,6 +374,7 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun ConsentCard() {
         val items = listOf(
+            "location" to "Share my location",
             "screen" to "Share my screen",
             "camera" to "Share my camera",
             "microphone" to "Share my microphone",
@@ -374,12 +390,37 @@ class MainActivity : ComponentActivity() {
                         Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
                         Switch(
                             checked = consents[category] == true,
-                            onCheckedChange = { setConsent(category, it) },
+                            onCheckedChange = { on ->
+                                if (category == "location" && on) requestLocationConsent()
+                                else setConsent(category, on)
+                            },
                         )
                     }
                 }
+                Text(
+                    "Location is sent only while the switch is on: the newest position, about every " +
+                        "20 seconds, for the family map. Nothing is kept on this phone.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
             }
         }
+    }
+
+    private fun requestLocationConsent() {
+        val fine = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION)
+        val coarse = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION)
+        if (fine == PackageManager.PERMISSION_GRANTED || coarse == PackageManager.PERMISSION_GRANTED) {
+            setConsent("location", true)
+            MonitoringService.start(this)
+            return
+        }
+        pendingLocationConsent = true
+        locationPermissions.launch(
+            arrayOf(
+                Manifest.permission.ACCESS_FINE_LOCATION,
+                Manifest.permission.ACCESS_COARSE_LOCATION,
+            )
+        )
     }
 
     @Composable
@@ -485,10 +526,10 @@ class MainActivity : ComponentActivity() {
 
     private fun startSharing(sessionId: String, type: String) {
         message = null
-        val required = when (type) {
-            MediaTypes.CAMERA_FRONT, MediaTypes.CAMERA_REAR -> arrayOf(Manifest.permission.CAMERA)
-            MediaTypes.MICROPHONE -> arrayOf(Manifest.permission.RECORD_AUDIO)
-            else -> emptyArray()
+        // Camera-with-sound asks for both permissions; screen-with-sound for the microphone.
+        val required = buildList {
+            if (MediaTypes.isCamera(type)) add(Manifest.permission.CAMERA)
+            if (MediaTypes.hasAudio(type)) add(Manifest.permission.RECORD_AUDIO)
         }
         val missing = required.filter {
             ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
@@ -498,7 +539,7 @@ class MainActivity : ComponentActivity() {
             capturePermissions.launch(missing.toTypedArray())
             return
         }
-        if (type == MediaTypes.SCREEN) {
+        if (MediaTypes.isScreen(type)) {
             val manager = ContextCompat.getSystemService(this, MediaProjectionManager::class.java)
             if (manager == null) {
                 message = "This device cannot share its screen."

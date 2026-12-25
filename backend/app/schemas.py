@@ -13,9 +13,31 @@ class RegisterRequest(BaseModel):
     family_name: str = Field(default="My family", max_length=120)
 
 
+class RegisterCodeRequest(BaseModel):
+    email: str = Field(min_length=3, max_length=255)
+
+
+class RegisterConfirmRequest(BaseModel):
+    """Finish a password sign-up after the emailed verification code was checked."""
+
+    email: str = Field(min_length=3, max_length=255)
+    code: str = Field(min_length=4, max_length=10)
+    password: str = Field(min_length=8, max_length=200)
+    display_name: str = Field(default="", max_length=120)
+    family_name: str = Field(default="My family", max_length=120)
+
+
 class LoginRequest(BaseModel):
     email: str
     password: str
+
+
+class AccountUpdate(BaseModel):
+    """Profile changes need the current password, so a stolen token changes nothing."""
+
+    current_password: str = Field(min_length=1, max_length=200)
+    display_name: str | None = Field(default=None, max_length=120)
+    email: str | None = Field(default=None, min_length=3, max_length=255)
 
 
 class GoogleExchange(BaseModel):
@@ -153,7 +175,15 @@ class GeofenceUpdate(BaseModel):
 
 class MediaSessionCreate(BaseModel):
     device_id: str
-    type: Literal["screen", "camera_front", "camera_rear", "microphone"]
+    type: Literal[
+        "screen",
+        "screen_mic",
+        "camera_front",
+        "camera_rear",
+        "camera_front_mic",
+        "camera_rear_mic",
+        "microphone",
+    ]
     purpose: str = Field(default="", max_length=240)
     duration_minutes: int = Field(default=5, ge=1, le=30)
 
@@ -186,3 +216,21 @@ class CommandAck(BaseModel):
 class PolicyEvaluate(BaseModel):
     package: str
     at: str | None = None
+
+
+class CheckInRequest(BaseModel):
+    """A parent asks the child's phone for a short answer."""
+
+    prompt: str = Field(default="Where are you?", max_length=240)
+    minutes: int = Field(default=30, ge=1, le=240)
+
+
+class CheckInAnswer(BaseModel):
+    """The phone's reply. Coordinates are optional and only stored on the check-in."""
+
+    message: str = Field(default="", max_length=500)
+    request_id: str | None = Field(default=None, max_length=36)
+    latitude: float | None = Field(default=None, ge=-90, le=90)
+    longitude: float | None = Field(default=None, ge=-180, le=180)
+    accuracy_m: float | None = Field(default=None, ge=0)
+

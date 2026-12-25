@@ -1,6 +1,9 @@
 /**
  * Minimal slippy-map renderer: OpenStreetMap raster tiles, route polyline,
  * geofence circles and a device pin. No third-party map library.
+ *
+ * The map can be panned by dragging, zoomed with the buttons, and it follows the
+ * newest known position until the person drags the map away.
  */
 const TILE = 256;
 
@@ -12,6 +15,14 @@ function project(lat, lon, zoom) {
   return { x, y };
 }
 
+function unproject(x, y, zoom) {
+  const scale = TILE * 2 ** zoom;
+  const lon = (x / scale) * 360 - 180;
+  const n = Math.PI - (2 * Math.PI * y) / scale;
+  const lat = (180 / Math.PI) * Math.atan(0.5 * (Math.exp(n) - Math.exp(-n)));
+  return { lat, lon };
+}
+
 function metersPerPixel(lat, zoom) {
   return (156543.03392 * Math.cos((lat * Math.PI) / 180)) / 2 ** zoom;
 }
@@ -20,14 +31,24 @@ export class TileMap {
   constructor(host, options = {}) {
     this.host = host;
     this.tileUrl = options.tileUrl || "https://tile.openstreetmap.org/{z}/{x}/{y}.png";
-    this.zoom = 15;
-    this.center = { lat: options.lat || 52.2297, lon: options.lon || 21.0122 };
+    const view = options.view || null;
+    const hasStart = options.lat != null && options.lon != null;
+    // No stored position yet: show the whole world rather than an invented place.
+    this.zoom = view?.zoom || (hasStart ? 15 : 2);
+    this.center = {
+      lat: view?.lat ?? options.lat ?? 20,
+      lon: view?.lon ?? options.lon ?? 0,
+    };
     this.points = [];
+    this.segments = [];
     this.fences = [];
     this.tiles = new Map();
     this.loaded = 0;
     this.failed = 0;
     this.hasFitted = false;
+    // Follow the device until the person drags the map somewhere else.
+    this.follow = options.follow !== false;
+    this.onUserPan = options.onUserPan;
 
     host.innerHTML = `
       <div class="map__tiles"></div>
@@ -47,19 +68,75 @@ export class TileMap {
     host.querySelector('[data-map="in"]').addEventListener("click", () => this.zoomBy(1));
     host.querySelector('[data-map="out"]').addEventListener("click", () => this.zoomBy(-1));
     host.querySelector('[data-map="fit"]').addEventListener("click", () => {
+      this.follow = true;
       this.hasFitted = false;
       this.fit(this.points, this.fences);
       this.render();
     });
 
+    this.bindDrag();
     this.observer = new ResizeObserver(() => this.render());
     this.observer.observe(host);
+  }
+
+  /** Drag to pan. The first real movement stops the automatic follow. */
+  bindDrag() {
+    let drag = null;
+    this.host.addEventListener("pointerdown", (event) => {
+      if (event.target.closest(".map__controls, .map__loc-card")) return;
+      drag = {
+        x: event.clientX,
+        y: event.clientY,
+        lat: this.center.lat,
+        lon: this.center.lon,
+        moved: false,
+      };
+      try {
+        this.host.setPointerCapture(event.pointerId);
+      } catch {
+        /* not supported */
+      }
+    });
+    this.host.addEventListener("pointermove", (event) => {
+      if (!drag) return;
+      const dx = event.clientX - drag.x;
+      const dy = event.clientY - drag.y;
+      if (!drag.moved) {
+        if (Math.hypot(dx, dy) < 4) return;
+        drag.moved = true;
+        this.follow = false;
+        this.host.classList.add("map--dragging");
+        this.onUserPan?.();
+      }
+      const origin = project(drag.lat, drag.lon, this.zoom);
+      this.center = unproject(origin.x - dx, origin.y - dy, this.zoom);
+      this.render();
+    });
+    const end = () => {
+      drag = null;
+      this.host.classList.remove("map--dragging");
+    };
+    this.host.addEventListener("pointerup", end);
+    this.host.addEventListener("pointercancel", end);
   }
 
   setData({ points = [], segments = [], fences = [] } = {}) {
     this.points = points;
     this.segments = segments;
     this.fences = fences;
+    const latest = this.points[this.points.length - 1];
+    if (this.follow && latest) {
+      this.center = { lat: latest.lat, lon: latest.lon };
+    }
+    this.render();
+  }
+
+  /** Keep the pin in the middle as new fixes arrive. */
+  followLatest(lat, lon, zoom = this.zoom) {
+    if (!Number.isFinite(lat) || !Number.isFinite(lon)) return;
+    this.follow = true;
+    this.center = { lat, lon };
+    this.zoom = Math.max(15, Math.min(18, zoom));
     this.render();
   }
 
@@ -69,6 +146,7 @@ export class TileMap {
   }
 
   panTo(lat, lon, zoom = 16) {
+    this.follow = true;
     this.center = { lat, lon };
     this.zoom = zoom;
     this.render();
@@ -112,6 +190,20 @@ export class TileMap {
     notice.className = "map__notice";
     notice.textContent = "Map tiles unavailable — showing recorded positions";
     this.host.appendChild(notice);
+  }
+
+  /** A quiet hint on an empty map: the phone has not reported a position yet. */
+  updateEmptyState() {
+    const existing = this.host.querySelector(".map__empty");
+    if (this.points.length) {
+      existing?.remove();
+      return;
+    }
+    if (existing) return;
+    const hint = document.createElement("div");
+    hint.className = "map__empty";
+    hint.textContent = "Waiting for the first location from this device";
+    this.host.appendChild(hint);
   }
 
   render() {
@@ -220,7 +312,7 @@ export class TileMap {
     if (latest) {
       const [x, y] = px(latest.lat, latest.lon);
       if (latest.accuracy_m) {
-        const r = Math.max(10, latest.accuracy_m / radiusScale);
+        const r = Math.max(10, Math.min(latest.accuracy_m / radiusScale, 90));
         const accuracy = document.createElement("div");
         accuracy.style.cssText = `position:absolute;left:${x}px;top:${y}px;width:${r * 2}px;height:${
           r * 2
@@ -232,6 +324,7 @@ export class TileMap {
       pin.style.transform = `translate(${x}px, ${y}px)`;
       this.markerLayer.appendChild(pin);
     }
+    this.updateEmptyState();
   }
 
   destroy() {

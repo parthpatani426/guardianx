@@ -12,13 +12,15 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import api_auth, api_devices, api_media, api_parent, api_telemetry
+from . import api_auth, api_devices, api_live, api_media, api_parent, api_telemetry
 from .config import BASE_DIR, settings
 from .db import SessionLocal, engine
-from .events import hub
+from .events import device_hub, hub
 from .media import signal_hub
 from .models import Base, FamilyMember, User
 from .security import decode_token
+from .deps import resolve_device
+from .timeutil import iso, utcnow
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
 log = logging.getLogger("guardianx")
@@ -37,8 +39,16 @@ async def lifespan(app: FastAPI):
     from .migrate import apply as apply_migrations
 
     apply_migrations(engine)
+    from .db import SessionLocal
+    from .services.provisioning import retire_placeholder_policies
+
+    with SessionLocal() as session:
+        retired = retire_placeholder_policies(session)
+    if retired:
+        log.info("Replaced %s sample screen-time policy row(s) with an empty policy", retired)
     loop = asyncio.get_running_loop()
     hub.bind(loop)
+    device_hub.bind(loop)
     signal_hub.bind(loop)
     if settings.secret_is_default and not settings.dev_mode:
         raise RuntimeError(
@@ -96,6 +106,7 @@ for router in (
     api_devices.router,
     api_telemetry.router,
     api_parent.router,
+    api_live.router,
     api_media.router,
 ):
     app.include_router(router)
@@ -103,10 +114,21 @@ for router in (
 
 @app.get("/health")
 def health():
+    """Liveness plus a real database round-trip, so a monitor sees a broken database."""
+    from sqlalchemy import text
+
+    database = {"engine": engine.dialect.name, "ok": False}
+    try:
+        with engine.connect() as connection:
+            connection.execute(text("SELECT 1"))
+        database["ok"] = True
+    except Exception as error:  # noqa: BLE001 - report, do not crash the health route
+        database["error"] = str(error)[:200]
     return {
-        "status": "ok",
+        "status": "ok" if database["ok"] else "degraded",
         "service": "guardianx",
         "version": app.version,
+        "database": database,
     }
 
 
@@ -140,12 +162,31 @@ def meta():
             ),
             "recording": False,
             "requires_device_approval": True,
+            "session_types": [
+                "screen",
+                "screen_mic",
+                "camera_front",
+                "camera_rear",
+                "camera_front_mic",
+                "camera_rear_mic",
+                "microphone",
+            ],
             "standing_access": {
                 "supported": True,
                 "capabilities": ["screen", "camera", "microphone"],
                 "max_hours": 168,
                 "requires_android_system_consent": ["screen"],
             },
+        },
+        "database": {
+            "engine": engine.dialect.name,
+            "managed": engine.dialect.name != "sqlite",
+        },
+        "realtime": {
+            "family_socket": "/v1/ws",
+            "device_socket": "/v1/device/ws",
+            "event_replay": "/v1/families/{family_id}/events",
+            "presence_window_seconds": settings.presence_seconds,
         },
         "registration_open": settings.allow_registration,
         "google_login": {"enabled": settings.google_enabled},
@@ -193,6 +234,46 @@ async def family_socket(
         hub.disconnect(family_id, websocket)
 
 
+@app.websocket("/v1/device/ws")
+async def device_socket(websocket: WebSocket, token: str = Query(default="")):
+    """The phone's own socket: commands and requests arrive here without polling."""
+    db = SessionLocal()
+    try:
+        device = resolve_device(db, token)
+        device_id = device.id
+        family_id = device.family_id
+    except Exception:  # noqa: BLE001 - any auth failure closes the socket
+        await websocket.close(code=4401)
+        return
+    finally:
+        db.close()
+
+    await device_hub.connect(device_id, websocket)
+    hub.publish(
+        family_id,
+        {"type": "presence", "device_id": device_id, "online": True, "at": iso(utcnow())},
+    )
+    await websocket.send_json({"type": "ready", "device_id": device_id})
+    try:
+        while True:
+            await websocket.receive_text()  # client keepalive, no inbound commands
+    except WebSocketDisconnect:
+        pass
+    except Exception:  # noqa: BLE001
+        pass
+    finally:
+        device_hub.disconnect(device_id, websocket)
+        hub.publish(
+            family_id,
+            {
+                "type": "presence",
+                "device_id": device_id,
+                "online": False,
+                "at": iso(utcnow()),
+            },
+        )
+
+
 if WEB_DIR.exists():
     app.mount("/static", StaticFiles(directory=WEB_DIR), name="static")
 
@@ -214,6 +295,8 @@ PAGE_PATHS = (
     "/usage",
     "/alerts",
     "/profile",
+    "/parent",
+    "/child",
     "/companion",
 )
 for _path in PAGE_PATHS:

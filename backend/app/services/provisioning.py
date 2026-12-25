@@ -16,7 +16,7 @@ from ..models import (
     UsageDaily,
 )
 from ..timeutil import iso, local_date, utcnow
-from .policy import default_config
+from .policy import default_config, is_placeholder
 
 POLICY_TYPES = ("screen_time", "notifications", "location", "files")
 CONSENT_CATEGORIES = (
@@ -32,6 +32,14 @@ CONSENT_CATEGORIES = (
 
 
 def ensure_defaults(db: Session, device: Device) -> None:
+    # Retire the sample limits from the first builds: they were never a real report.
+    for row in db.query(Policy).filter(
+        Policy.device_id == device.id, Policy.policy_type == "screen_time"
+    ):
+        if is_placeholder(row.config_json):
+            row.config_json = default_config("screen_time")
+            row.version = (row.version or 1) + 1
+            row.updated_at = utcnow()
     existing = {p.policy_type for p in db.query(Policy).filter(Policy.device_id == device.id)}
     for policy_type in POLICY_TYPES:
         if policy_type not in existing:
@@ -55,6 +63,23 @@ def ensure_defaults(db: Session, device: Device) -> None:
                 )
             )
     db.flush()
+
+
+def retire_placeholder_policies(db: Session) -> int:
+    """Start-up repair: drop the sample screen-time limits the first builds created.
+
+    Only the exact sample config is replaced, so a policy a parent edited is kept.
+    """
+    changed = 0
+    for row in db.query(Policy).filter(Policy.policy_type == "screen_time"):
+        if is_placeholder(row.config_json):
+            row.config_json = default_config("screen_time")
+            row.version = (row.version or 1) + 1
+            row.updated_at = utcnow()
+            changed += 1
+    if changed:
+        db.commit()
+    return changed
 
 
 def consent_map(db: Session, device: Device) -> dict[str, bool]:
@@ -174,7 +199,11 @@ def device_snapshot(db: Session, device: Device, include_usage: bool = True) -> 
         .scalar()
         or 0
     )
+    # Same window as the live board, so "Active" and "connected" never disagree.
+    from ..config import settings
+
     payload["online"] = bool(
-        device.last_seen_at and (utcnow() - device.last_seen_at).total_seconds() < 900
+        device.last_seen_at
+        and (utcnow() - device.last_seen_at).total_seconds() < settings.presence_seconds
     )
     return payload

@@ -101,7 +101,7 @@ class ShareService : Service(), LifecycleOwner {
         CompanionState.status.value = "Starting ${MediaTypes.label(type)}…"
 
         val capturerFactory: (() -> VideoCapturer)? = when (type) {
-            MediaTypes.SCREEN -> {
+            MediaTypes.SCREEN, MediaTypes.SCREEN_MIC -> {
                 val data = projectionData(intent)
                 if (data == null) {
                     CompanionState.lastError.value = "Screen permission was not granted"
@@ -121,8 +121,12 @@ class ShareService : Service(), LifecycleOwner {
                 }
             }
 
-            MediaTypes.CAMERA_FRONT -> ({ cameraCapturer(this, this, front = true) })
-            MediaTypes.CAMERA_REAR -> ({ cameraCapturer(this, this, front = false) })
+            MediaTypes.CAMERA_FRONT, MediaTypes.CAMERA_FRONT_MIC ->
+                ({ cameraCapturer(this, this, front = true) })
+
+            MediaTypes.CAMERA_REAR, MediaTypes.CAMERA_REAR_MIC ->
+                ({ cameraCapturer(this, this, front = false) })
+
             else -> null
         }
 
@@ -136,7 +140,8 @@ class ShareService : Service(), LifecycleOwner {
             sessionId = sessionId,
             role = LiveSession.Role.SHARER,
             audioOnly = type == MediaTypes.MICROPHONE,
-            screencast = type == MediaTypes.SCREEN,
+            withAudio = MediaTypes.hasAudio(type),
+            screencast = MediaTypes.isScreen(type),
             videoCapturerFactory = capturerFactory,
             listener = object : LiveSession.Listener {
                 override fun onState(state: String, label: String) {
@@ -227,10 +232,22 @@ class ShareService : Service(), LifecycleOwner {
             intent.getParcelableExtra(EXTRA_PROJECTION)
         }
 
-    private fun foregroundType(type: String): Int = when (type) {
-        MediaTypes.SCREEN -> android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
-        MediaTypes.MICROPHONE -> android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
-        else -> android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
+    /**
+     * Every type this capture uses, ORed together: Android rejects a foreground service
+     * that touches the camera, the microphone or the screen without the matching type.
+     */
+    private fun foregroundType(type: String): Int {
+        var flags = 0
+        if (MediaTypes.isScreen(type)) {
+            flags = flags or android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+        }
+        if (MediaTypes.isCamera(type)) {
+            flags = flags or android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
+        }
+        if (MediaTypes.hasAudio(type)) {
+            flags = flags or android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+        }
+        return flags
     }
 
     companion object {

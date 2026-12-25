@@ -11,18 +11,26 @@
  */
 const TYPE_VIDEO = {
   screen: { video: { frameRate: 15 }, audio: false },
+  screen_mic: { video: { frameRate: 15 }, audio: true },
   camera_front: { video: { facingMode: "user" }, audio: false },
   camera_rear: { video: { facingMode: "environment" }, audio: false },
+  camera_front_mic: { video: { facingMode: "user" }, audio: true },
+  camera_rear_mic: { video: { facingMode: "environment" }, audio: true },
   microphone: { video: false, audio: true },
 };
 
+/** True when this session carries sound from the phone. */
+export function hasAudio(type) {
+  const constraints = TYPE_VIDEO[type];
+  return Boolean(constraints && constraints.audio);
+}
+
 export class MediaSession {
-  constructor({ sessionId, role, token, type, testPattern = false, onState, onStream, onError }) {
+  constructor({ sessionId, role, token, type, onState, onStream, onError }) {
     this.sessionId = sessionId;
     this.role = role;
     this.token = token;
     this.type = type;
-    this.testPattern = testPattern;
     this.onState = onState || (() => {});
     this.onStream = onStream || (() => {});
     this.onError = onError || (() => {});
@@ -45,7 +53,7 @@ export class MediaSession {
     this._emit("connecting", "Connecting to the device…");
     try {
       if (this.role === "sharer") {
-        this.stream = this.testPattern ? testPatternStream() : await acquireStream(this.type);
+        this.stream = await acquireStream(this.type);
         this._emit("capturing", "Capturing from this device…");
         for (const track of this.stream.getTracks()) {
           track.addEventListener("ended", () => this.stop("stopped_on_device"));
@@ -64,7 +72,7 @@ export class MediaSession {
           if (this._active && !this.remoteStream) {
             this._emit(
               "waiting",
-              "The phone is connected but has not started the camera. Ask them to tap Start on the Companion screen."
+              "The child device is connected but has not started the camera. Ask them to tap Start on the Child site."
             );
           }
         }, 20000);
@@ -312,72 +320,43 @@ export async function acquireStream(type) {
     throw new Error("This browser has no media capture support");
   }
   const constraints = TYPE_VIDEO[type] || TYPE_VIDEO.screen;
-  if (type === "screen") {
+  if (type === "screen" || type === "screen_mic") {
     if (!navigator.mediaDevices.getDisplayMedia) {
       throw new Error("Screen capture is not available in this browser");
     }
-    return navigator.mediaDevices.getDisplayMedia({
+    const screen = await navigator.mediaDevices.getDisplayMedia({
       video: { frameRate: 15 },
       audio: false,
       selfBrowserSurface: "exclude",
     });
+    if (type === "screen") return screen;
+    // Screen pictures plus the phone's own microphone, in one stream.
+    let mic = null;
+    try {
+      mic = await navigator.mediaDevices.getUserMedia({ audio: true });
+    } catch (error) {
+      screen.getTracks().forEach((track) => track.stop());
+      throw error;
+    }
+    const mixed = new MediaStream([
+      ...screen.getVideoTracks(),
+      ...mic.getAudioTracks(),
+    ]);
+    mixed.cleanup = () => {
+      screen.getTracks().forEach((track) => track.stop());
+      mic.getTracks().forEach((track) => track.stop());
+    };
+    return mixed;
   }
   return navigator.mediaDevices.getUserMedia(constraints);
 }
 
-/**
- * Diagnostics only: a locally generated test pattern that uses the same
- * RTCPeerConnection path without capturing any private content. Used to verify
- * the media plane (ICE, DTLS, SRTP) when no camera is available.
- */
-export function testPatternStream() {
-  const canvas = document.createElement("canvas");
-  canvas.width = 640;
-  canvas.height = 360;
-  const ctx = canvas.getContext("2d");
-  let frame = 0;
-  let timer = null;
-
-  const draw = () => {
-    frame += 1;
-    ctx.fillStyle = "#0e2269";
-    ctx.fillRect(0, 0, 640, 360);
-    ctx.strokeStyle = "rgba(255,255,255,0.12)";
-    for (let x = 0; x < 640; x += 40) {
-      ctx.beginPath();
-      ctx.moveTo(x, 0);
-      ctx.lineTo(x, 360);
-      ctx.stroke();
-    }
-    for (let y = 0; y < 360; y += 40) {
-      ctx.beginPath();
-      ctx.moveTo(0, y);
-      ctx.lineTo(640, y);
-      ctx.stroke();
-    }
-    const boxY = 150 + Math.sin(frame / 12) * 80;
-    ctx.fillStyle = "#f6a5b4";
-    ctx.fillRect(270 + Math.cos(frame / 14) * 140, boxY, 100, 60);
-    ctx.fillStyle = "#ffffff";
-    ctx.font = "600 22px Inter, system-ui, sans-serif";
-    ctx.fillText("GuardianX media test pattern", 42, 56);
-    ctx.font = "500 15px Inter, system-ui, sans-serif";
-    ctx.fillStyle = "rgba(255,255,255,0.7)";
-    ctx.fillText(`frame ${frame} · ${new Date().toLocaleTimeString()}`, 42, 84);
-    ctx.font = "500 13px ui-monospace, monospace";
-    ctx.fillText("No camera or screen content is captured", 42, 328);
-  };
-
-  draw();
-  timer = setInterval(draw, 66);
-  const stream = canvas.captureStream(15);
-  stream.cleanup = () => clearInterval(timer);
-  return stream;
-}
-
 export const MEDIA_LABELS = {
   screen: "Screen",
+  screen_mic: "Screen with sound",
   camera_front: "Front camera",
   camera_rear: "Back camera",
+  camera_front_mic: "Front camera with sound",
+  camera_rear_mic: "Back camera with sound",
   microphone: "Microphone",
 };

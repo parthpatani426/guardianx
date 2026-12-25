@@ -80,26 +80,61 @@ class SessionStore(context: Context) {
     }
 }
 
-/** Labels shared by both apps. */
+/**
+ * Session types shared by both apps.
+ *
+ * The `_mic` types send a picture **and** the phone's microphone in one stream, which
+ * is what the web client and the backend `camera_rear_mic` / `camera_front_mic` /
+ * `screen_mic` types already do.
+ */
 object MediaTypes {
     const val SCREEN = "screen"
+    const val SCREEN_MIC = "screen_mic"
     const val CAMERA_FRONT = "camera_front"
     const val CAMERA_REAR = "camera_rear"
+    const val CAMERA_FRONT_MIC = "camera_front_mic"
+    const val CAMERA_REAR_MIC = "camera_rear_mic"
     const val MICROPHONE = "microphone"
 
-    val all = listOf(SCREEN, CAMERA_FRONT, CAMERA_REAR, MICROPHONE)
+    val all = listOf(
+        SCREEN,
+        SCREEN_MIC,
+        CAMERA_FRONT,
+        CAMERA_REAR,
+        CAMERA_FRONT_MIC,
+        CAMERA_REAR_MIC,
+        MICROPHONE,
+    )
 
     fun label(type: String): String = when (type) {
         SCREEN -> "Screen"
+        SCREEN_MIC -> "Screen with sound"
         CAMERA_FRONT -> "Front camera"
         CAMERA_REAR -> "Back camera"
+        CAMERA_FRONT_MIC -> "Front camera with sound"
+        CAMERA_REAR_MIC -> "Back camera with sound"
         MICROPHONE -> "Microphone"
         else -> type
     }
 
-    fun consentCategory(type: String): String = when (type) {
-        CAMERA_FRONT, CAMERA_REAR -> "camera"
-        MICROPHONE -> "microphone"
-        else -> "screen"
+    /** True when the session sends sound as well as, or instead of, a picture. */
+    fun hasAudio(type: String): Boolean = type == MICROPHONE || type.endsWith("_mic")
+
+    fun isScreen(type: String): Boolean = type == SCREEN || type == SCREEN_MIC
+
+    fun isCamera(type: String): Boolean = type.startsWith("camera")
+
+    /** Every consent switch this session needs before it may start. */
+    fun consentCategories(type: String): List<String> = buildList {
+        if (isScreen(type)) add("screen")
+        if (isCamera(type)) add("camera")
+        if (hasAudio(type)) add("microphone")
     }
+
+    /** The single switch to name when only one is missing. */
+    fun consentCategory(type: String): String = consentCategories(type).firstOrNull() ?: "screen"
+
+    /** True only when every switch this session needs is on. */
+    fun allowed(type: String, consents: Map<String, Boolean>): Boolean =
+        consentCategories(type).all { consents[it] == true }
 }

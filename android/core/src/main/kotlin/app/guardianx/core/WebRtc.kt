@@ -76,6 +76,8 @@ class LiveSession(
     private val sessionId: String,
     private val role: Role,
     private val audioOnly: Boolean = false,
+    /** Send this phone's microphone together with the picture (the `_mic` types). */
+    private val withAudio: Boolean = false,
     private val screencast: Boolean = false,
     private val captureWidth: Int = 1280,
     private val captureHeight: Int = 720,
@@ -242,9 +244,16 @@ class LiveSession(
         if (role != Role.SHARER || offered) return
         if (peerConnection == null) return
         if (!viewerPresent) {
+            val what = when {
+                audioOnly -> "audio"
+                screencast && withAudio -> "the screen and the microphone"
+                screencast -> "the screen"
+                withAudio -> "the camera and the microphone"
+                else -> "the camera"
+            }
             listener.onState(
                 "capturing",
-                "Ready to share ${if (audioOnly) "audio" else "the ${if (screencast) "screen" else "camera"}"} — waiting for a family member to open the live view…",
+                "Ready to share $what — waiting for a family member to open the live view…",
             )
             return
         }
@@ -256,28 +265,36 @@ class LiveSession(
         val pc = peerConnection ?: return
         // openPeer() runs again when a viewer rejoins; the capture is kept alive.
         if (audioSource != null || videoSource != null) return
-        if (audioOnly) {
+        if (audioOnly || withAudio) {
             val source = WebRtcEngine.factory.createAudioSource(MediaConstraints())
             audioSource = source
             val track = WebRtcEngine.factory.createAudioTrack("gx-audio0", source)
             audioTrack = track
             pc.addTrack(track, listOf("gx-stream"))
-            listener.onState("capturing", "Sending audio from this device…")
-        } else {
-            val capturer = videoCapturerFactory?.invoke()
-                ?: throw IllegalStateException("No capture source was provided")
-            videoCapturer = capturer
-            val helper = SurfaceTextureHelper.create("gx-capture", WebRtcEngine.eglBase.eglBaseContext)
-            surfaceTextureHelper = helper
-            val source = WebRtcEngine.factory.createVideoSource(screencast)
-            videoSource = source
-            capturer.initialize(helper, context, source.capturerObserver)
-            capturer.startCapture(captureWidth, captureHeight, captureFps)
-            val track = WebRtcEngine.factory.createVideoTrack("gx-video0", source)
-            videoTrack = track
-            pc.addTrack(track, listOf("gx-stream"))
-            listener.onState("capturing", "Sending ${if (screencast) "the screen" else "the camera"} from this device…")
         }
+        if (audioOnly) {
+            listener.onState("capturing", "Sending audio from this device…")
+            return
+        }
+        val capturer = videoCapturerFactory?.invoke()
+            ?: throw IllegalStateException("No capture source was provided")
+        videoCapturer = capturer
+        val helper = SurfaceTextureHelper.create("gx-capture", WebRtcEngine.eglBase.eglBaseContext)
+        surfaceTextureHelper = helper
+        val source = WebRtcEngine.factory.createVideoSource(screencast)
+        videoSource = source
+        capturer.initialize(helper, context, source.capturerObserver)
+        capturer.startCapture(captureWidth, captureHeight, captureFps)
+        val track = WebRtcEngine.factory.createVideoTrack("gx-video0", source)
+        videoTrack = track
+        pc.addTrack(track, listOf("gx-stream"))
+        val what = when {
+            screencast && withAudio -> "the screen and the microphone"
+            screencast -> "the screen"
+            withAudio -> "the camera and the microphone"
+            else -> "the camera"
+        }
+        listener.onState("capturing", "Sending $what from this device…")
     }
 
     private fun createOffer() {

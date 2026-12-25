@@ -58,6 +58,9 @@ class Settings:
         # Local development only: print codes to the log instead of sending them.
         self.otp_dev_log = os.getenv("GUARDIANX_OTP_DEV_LOG", "0") == "1"
 
+        # How long a heartbeat keeps a phone "online" on the live board.
+        self.presence_seconds = _int("GUARDIANX_PRESENCE_SECONDS", 120)
+
         self.max_accuracy_m = _int("GUARDIANX_MAX_ACCURACY_M", 200)
         self.stale_point_seconds = _int("GUARDIANX_STALE_POINT_SECONDS", 600)
         self.allow_registration = os.getenv("GUARDIANX_ALLOW_REGISTRATION", "1") == "1"
